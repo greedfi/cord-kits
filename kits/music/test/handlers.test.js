@@ -744,6 +744,39 @@ describe('interaction routing', () => {
     assert.equal(JSON.stringify(button.replies).includes('gone'), false)
   })
 
+  test('a deleted stale panel does not leave the ephemeral acknowledgement thinking', async () => {
+    const edits = []
+    const deleted = []
+    const panels = {
+      get: () => ({ channelId: '222222222222222222', messageId: 'current' }),
+      async edit(target, body) { edits.push({ target, body }) },
+      async show() {},
+      async save() {},
+      ids() { return [] },
+    }
+    const { app, music } = appFor({ panels })
+    const button = mockInteraction({
+      kind: 'button',
+      customId: 'np:skip',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    button.interaction.deferUpdate = async () => {
+      throw Object.assign(new Error('unknown'), { code: 10008 })
+    }
+    button.interaction.deleteReply = async () => { deleted.push('ack') }
+    button.interaction.message = {
+      id: 'stale',
+      async edit() { throw Object.assign(new Error('unknown'), { code: 10008 }) },
+    }
+    await app.handleInteraction(button.interaction)
+    assert.equal(music.calls.at(-1)[0], 'skip')
+    assert.equal(edits.some((entry) => entry.target?.messageId === 'current'), true)
+    assert.deepEqual(deleted, ['ack'])
+    assert.equal(button.replies.some((entry) => entry.type === 'defer'), true)
+    assert.equal(JSON.stringify(button.replies).includes('gone'), false)
+  })
+
   test('settings autoplay refreshes the panel button', async () => {
     const pushes = []
     const config = memoryConfig(structuredClone(baseConfig))

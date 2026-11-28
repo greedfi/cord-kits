@@ -739,6 +739,7 @@ export function createApp(deps) {
       await onLyrics(interaction)
       return
     }
+    let ephemeralAck = false
     try {
       await interaction.deferUpdate()
     } catch (error) {
@@ -752,15 +753,16 @@ export function createApp(deps) {
       }
       if (!interaction.deferred && !interaction.replied) {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {})
+        ephemeralAck = Boolean(interaction.deferred)
       }
     }
     const result = await runButton(commandName, interaction.guildId)
-    await showButtonPanel(interaction, interaction.guildId)
+    await showButtonPanel(interaction, interaction.guildId, ephemeralAck)
     deps.progress?.mark(interaction.guildId)
     if (!result.ok) await interaction.followUp(ephemeral(result.message))
   }
 
-  async function showButtonPanel(interaction, guildId) {
+  async function showButtonPanel(interaction, guildId, ephemeralAck = false) {
     const payload = nowPlayingPayload(deps.music.snapshot(guildId), now())
     const current = deps.panels?.get?.(guildId)
     const clickedId = interaction.message?.id
@@ -778,6 +780,7 @@ export function createApp(deps) {
       } catch (error) {
         if (!isMissingMessage(error)) throw error
       }
+      if (ephemeralAck) await interaction.deleteReply().catch(() => {})
       return
     }
     try {
