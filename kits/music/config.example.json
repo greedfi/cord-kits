@@ -3,6 +3,8 @@
   "maxQueueSize": 100,
   "extendedQueue": false,
   "autoplay": false,
+  "aloneTimeoutSeconds": 120,
+  "statusDeleteSeconds": 10,
   "stayConnected": false,
   "filter": "off",
   "guilds": {

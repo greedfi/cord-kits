@@ -3,14 +3,24 @@ import path from 'node:path'
 import { ChannelType, Events } from 'discord.js'
 import { dataDir, redact } from './env.js'
 import { createApp } from './handlers.js'
-import { editDecision, MIN_EDIT_GAP_MS, nowPlayingPayload, PROGRESS_INTERVAL_MS, SAFE_MENTIONS } from './nowplaying.js'
+import {
+  disablePanelButtons,
+  editDecision,
+  isMissingMessage,
+  MIN_EDIT_GAP_MS,
+  nowPlayingPayload,
+  PROGRESS_INTERVAL_MS,
+  SAFE_MENTIONS,
+} from './nowplaying.js'
 import { createMusic } from './player.js'
 import { createPlaylistStore } from './playlists.js'
 import { createStateStore } from './sessions.js'
 import { pushVoiceStatus } from './voice-status.js'
 
+export const PANEL_REPOST_MS = 1_600
+
 function missingPanel(error) {
-  return error?.code === 10008 || error?.code === 10003 || error?.code === 50001
+  return isMissingMessage(error)
 }
 
 function panelKey(payload) {
@@ -38,7 +48,7 @@ function defaultInterval(fn, ms) {
   return { cancel() { clearInterval(id) } }
 }
 
-export function createPanels({ store, editMessage, sendMessage }) {
+export function createPanels({ store, editMessage, sendMessage, deleteMessage }) {
   return {
     get(guildId) {
       const row = store.get(guildId)
@@ -71,6 +81,118 @@ export function createPanels({ store, editMessage, sendMessage }) {
       const target = { channelId: channel.id, messageId: sent.id }
       await this.save(guildId, target)
       return target
+    },
+    async repost(guildId, channel, body) {
+      const previous = this.get(guildId)
+      const sent = await sendMessage(channel, { ...body, allowedMentions: SAFE_MENTIONS })
+      const target = { channelId: channel.id, messageId: sent.id }
+      await this.save(guildId, target)
+      if (!previous || previous.messageId === target.messageId) return target
+      await silence(previous, body, { deleteMessage, edit: (panel, next) => this.edit(panel, next) })
+      return target
+    },
+    async retire(guildId, body) {
+      const current = this.get(guildId)
+      this.forget(guildId)
+      if (!current) return
+      await silence(current, body, { deleteMessage, edit: (panel, next) => editMessage(panel, next) })
+    },
+  }
+}
+
+async function silence(target, body, { deleteMessage, edit }) {
+  if (deleteMessage) {
+    try {
+      await deleteMessage(target)
+      return
+    } catch (error) {
+      if (!body) {
+        if (!missingPanel(error)) logError(error)
+        return
+      }
+    }
+  }
+  if (!body) return
+  try {
+    await edit(target, disablePanelButtons(body))
+  } catch (error) {
+    if (!missingPanel(error)) logError(error)
+  }
+}
+
+export function createPanelPoster({
+  panels,
+  music,
+  now = () => Date.now(),
+  schedule = defaultSchedule,
+  delay = PANEL_REPOST_MS,
+  fetchChannel,
+}) {
+  const channels = new Map()
+  const timers = new Map()
+  const inflight = new Map()
+  const again = new Set()
+  const epochs = new Map()
+
+  function request(guildId, channel) {
+    if (channel) channels.set(guildId, channel)
+    if (inflight.has(guildId)) {
+      again.add(guildId)
+      return
+    }
+    if (timers.has(guildId)) return
+    timers.set(guildId, schedule(() => {
+      timers.delete(guildId)
+      return flush(guildId)
+    }, delay))
+  }
+
+  async function resolveChannel(guildId) {
+    const remembered = channels.get(guildId)
+    if (remembered) return remembered
+    const saved = panels.get(guildId)
+    if (!saved || !fetchChannel) return null
+    const channel = await fetchChannel(saved.channelId)
+    if (channel) channels.set(guildId, channel)
+    return channel ?? null
+  }
+
+  async function flush(guildId) {
+    if (inflight.has(guildId)) {
+      again.add(guildId)
+      return inflight.get(guildId)
+    }
+    const epoch = epochs.get(guildId) ?? 0
+    const job = (async () => {
+      const channel = await resolveChannel(guildId)
+      if (!channel || (epochs.get(guildId) ?? 0) !== epoch) return
+      const body = nowPlayingPayload(music.snapshot(guildId), now())
+      await panels.repost(guildId, channel, body)
+      if ((epochs.get(guildId) ?? 0) !== epoch) await panels.retire(guildId, body)
+    })()
+    inflight.set(guildId, job)
+    try {
+      await job
+    } finally {
+      inflight.delete(guildId)
+    }
+    if ((epochs.get(guildId) ?? 0) !== epoch) return
+    if (!again.has(guildId)) return
+    again.delete(guildId)
+    await flush(guildId)
+  }
+
+  return {
+    request,
+    cancel(guildId) {
+      timers.get(guildId)?.cancel()
+      timers.delete(guildId)
+      again.delete(guildId)
+      channels.delete(guildId)
+      epochs.set(guildId, (epochs.get(guildId) ?? 0) + 1)
+    },
+    stop() {
+      for (const guildId of new Set([...timers.keys(), ...channels.keys(), ...again])) this.cancel(guildId)
     },
   }
 }
@@ -127,6 +249,12 @@ export function createProgressLoop({
         for (const guildId of panels.ids()) push(guildId, 'progress').catch(logError)
       }, PROGRESS_INTERVAL_MS)
     },
+    drop(guildId) {
+      trailing.get(guildId)?.cancel()
+      trailing.delete(guildId)
+      last.delete(guildId)
+      sent.delete(guildId)
+    },
     stop() {
       timer?.cancel()
       timer = null
@@ -162,14 +290,7 @@ export function createRuntime({
     now,
   })
   let progress
-  const music = musicOverride ?? createMusic(config, {
-    stateStore: store,
-    now,
-    schedule,
-    fetchChannel: (guildId, channelId) => fetchVoiceChannel(client, guildId, channelId),
-    setVoiceStatus: (channel, text) => pushVoiceStatus({ rest: client.rest, channel, text }),
-    onPlaybackChange: (guildId) => progress?.push(guildId, 'action'),
-  })
+  let poster
   const panels = createPanels({
     store,
     editMessage: async (target, body) => {
@@ -177,6 +298,35 @@ export function createRuntime({
       await channel.messages.edit(target.messageId, body)
     },
     sendMessage: (channel, body) => channel.send(body),
+    deleteMessage: async (target) => {
+      const channel = await client.channels.fetch(target.channelId)
+      await channel.messages.delete(target.messageId)
+    },
+  })
+  const music = musicOverride ?? createMusic(config, {
+    stateStore: store,
+    now,
+    schedule,
+    fetchChannel: (guildId, channelId) => fetchVoiceChannel(client, guildId, channelId),
+    setVoiceStatus: (channel, text) => pushVoiceStatus({ rest: client.rest, channel, text }),
+    onPlaybackChange: (guildId) => progress?.push(guildId, 'action'),
+    onTrackChange: (guildId) => poster?.request(guildId),
+    onSessionEnd: async (guildId) => {
+      poster?.cancel(guildId)
+      progress?.drop(guildId)
+      const body = nowPlayingPayload(music.snapshot(guildId), now?.() ?? Date.now())
+      await panels.retire(guildId, body)
+    },
+  })
+  poster = createPanelPoster({
+    panels,
+    music,
+    now,
+    schedule,
+    fetchChannel: async (channelId) => {
+      const channel = await client.channels.fetch(channelId)
+      return typeof channel?.send === 'function' ? channel : null
+    },
   })
   progress = createProgressLoop({ music, panels, now, schedule })
   const app = createApp({
@@ -185,8 +335,10 @@ export function createRuntime({
     playlists,
     panels,
     progress,
+    poster,
     requestChannel,
     now,
+    schedule,
     resolveTracks,
   })
   progress.start()
@@ -196,11 +348,14 @@ export function createRuntime({
     store,
     panels,
     progress,
+    poster,
     app,
     requestChannel: Boolean(requestChannel),
     restore: () => music.restore(),
     shutdown() {
       progress.stop()
+      poster.stop()
+      app.stop?.()
       music.destroy()
     },
   }
@@ -215,4 +370,9 @@ export function attachClient(client, runtime) {
       runtime.app.handleMessage(message).catch(logError)
     })
   }
+  client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+    const guildId = newState?.guild?.id ?? oldState?.guild?.id
+    if (!guildId || !runtime.music?.notePresence) return
+    runtime.music.notePresence(guildId).catch(logError)
+  })
 }

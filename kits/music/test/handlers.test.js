@@ -25,6 +25,11 @@ function appFor(extra = {}) {
     progress,
     requestChannel: extra.requestChannel ?? false,
     now: extra.now ?? (() => 5_000),
+    schedule: extra.schedule,
+    statusDeleteMs: extra.statusDeleteMs,
+    fetchImpl: extra.fetchImpl,
+    poster: extra.poster,
+    env: extra.env,
     resolveTracks: extra.resolveTracks ?? (async () => [{
       kind: 'direct',
       title: 'Song',
@@ -424,5 +429,246 @@ describe('interaction routing', () => {
     await app.handleInteraction(forum.interaction)
     assert.match(forum.replies.at(-1).payload.content, /not supported/)
     assert.equal(config.get().guilds['111111111111111111'].requestChannelId, channelId)
+  })
+
+  test('short confirmations delete themselves and errors stay', async () => {
+    const timers = []
+    const deleted = []
+    const message = {
+      id: '888888888888888888',
+      async delete() { deleted.push(this.id) },
+    }
+    const music = stubMusic()
+    music.pause = async () => ({ ok: true, message: 'Paused.' })
+    const poster = { request() {} }
+    const { app } = appFor({
+      music,
+      poster,
+      statusDeleteMs: 10_000,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+    })
+    const channel = { id: '222222222222222222', send: async (body) => body }
+    const paused = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    paused.interaction.channel = channel
+    paused.interaction.fetchReply = async () => message
+    await app.handleInteraction(paused.interaction)
+    assert.match(paused.replies.at(-1).payload.content, /Paused/)
+    assert.equal(timers.length, 1)
+    assert.equal(timers[0].ms, 10_000)
+    app.stop()
+    assert.equal(timers[0].cancelled, true)
+
+    const live = appFor({
+      music,
+      poster,
+      statusDeleteMs: 10_000,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+    })
+    const deleting = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    deleting.interaction.channel = channel
+    deleting.interaction.fetchReply = async () => message
+    await live.app.handleInteraction(deleting.interaction)
+    await timers.at(-1).fn()
+    assert.deepEqual(deleted, ['888888888888888888'])
+
+    const gone = {
+      id: '888888888888888889',
+      async delete() { throw Object.assign(new Error('unknown'), { code: 10008 }) },
+    }
+    const again = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    again.interaction.channel = channel
+    again.interaction.fetchReply = async () => gone
+    await live.app.handleInteraction(again.interaction)
+    await timers.at(-1).fn()
+
+    music.pause = async () => ({ ok: false, message: 'Playback is already paused.' })
+    const before = timers.length
+    const failed = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    failed.interaction.channel = channel
+    await app.handleInteraction(failed.interaction)
+    assert.match(failed.replies.at(-1).payload.content, /already paused/)
+    assert.equal(timers.length, before)
+
+    const kept = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    music.pause = async () => ({ ok: true, message: 'Paused.' })
+    const quiet = appFor({
+      music,
+      poster,
+      statusDeleteMs: 0,
+      schedule() { throw new Error('disabled deletes should not schedule') },
+    })
+    kept.interaction.channel = channel
+    kept.interaction.fetchReply = async () => message
+    await quiet.app.handleInteraction(kept.interaction)
+    assert.match(kept.replies.at(-1).payload.content, /Paused/)
+  })
+
+  test('duplicates are blocked unless allow_duplicate is set, and a request warns', async () => {
+    const music = stubMusic()
+    const { app } = appFor({ music })
+    const blocked = mockInteraction({
+      commandName: 'play',
+      options: { query: 'song' },
+      botChannelId: null,
+    })
+    music.play = async (...args) => {
+      music.calls.push(['play', ...args])
+      return { ok: false, duplicate: true, message: 'Already in the queue: **Song**.' }
+    }
+    await app.handleInteraction(blocked.interaction)
+    assert.equal(music.calls.at(-1)[5].allowDuplicate, false)
+    assert.match(blocked.replies.at(-1).payload.content, /Already in the queue/)
+
+    const allowed = mockInteraction({
+      commandName: 'playskip',
+      options: { query: 'song', allow_duplicate: true },
+      botChannelId: null,
+    })
+    music.play = async (...args) => {
+      music.calls.push(['play', ...args])
+      return { ok: true, message: 'Playing **Song**.' }
+    }
+    await app.handleInteraction(allowed.interaction)
+    assert.equal(music.calls.at(-1)[5].allowDuplicate, true)
+
+    const notices = []
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.guilds['111111111111111111'].requestChannelId = '222222222222222222'
+    })
+    const request = appFor({ config, music, requestChannel: true })
+    music.play = async () => ({ ok: false, duplicate: true, message: 'Already in the queue: **Song**.' })
+    await request.app.handleMessage({
+      guildId: '111111111111111111',
+      channelId: '222222222222222222',
+      author: { id: '333333333333333333', bot: false, username: 'ada' },
+      member: {
+        voice: { channel: { id: '444444444444444444', type: ChannelType.GuildVoice, permissionsFor: () => ({ has: () => true }) } },
+        permissions: { has: () => false },
+        roles: { cache: { has: () => false } },
+      },
+      content: 'song',
+      guild: { members: { me: { id: 'bot' } } },
+      channel: {
+        id: '222222222222222222',
+        type: ChannelType.GuildText,
+        send: async (body) => {
+          notices.push(body)
+          return body
+        },
+        permissionsFor: () => ({ has: () => false }),
+      },
+      delete: async () => {},
+    })
+    assert.match(notices.at(-1).content, /Already in the queue/)
+  })
+
+  test('lyrics are ephemeral and a missing panel click does not throw', async () => {
+    let requested = ''
+    const { app } = appFor({
+      fetchImpl: async (url) => {
+        requested = String(url)
+        return { ok: true, async json() { return [{ plainLyrics: 'hello', trackName: 'Song', artistName: 'ada' }] } }
+      },
+    })
+    const button = mockInteraction({
+      kind: 'button',
+      customId: 'np:lyrics',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(button.interaction)
+    assert.match(requested, /lrclib\.net/)
+    assert.equal(button.interaction.deferred, true)
+    assert.equal(button.replies.some((entry) => entry.type === 'deferUpdate'), false)
+    assert.match(JSON.stringify(button.replies), /hello/)
+
+    const stale = mockInteraction({
+      kind: 'button',
+      customId: 'np:skip',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    stale.interaction.deferUpdate = async () => {
+      throw Object.assign(new Error('unknown'), { code: 10008 })
+    }
+    await app.handleInteraction(stale.interaction)
+    assert.match(stale.replies.at(-1).payload.content, /gone/)
+  })
+
+  test('autoplay toggles from the command and the button, and the DJ role still applies', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    const state = {
+      current: { title: 'Song', url: 'https://cdn.example.com/a.mp3', durationMs: 1000 },
+      tracks: [],
+      history: [],
+      volume: 40,
+      loop: 'off',
+      filter: 'off',
+      paused: false,
+      connected: true,
+      autoplay: false,
+    }
+    const music = stubMusic()
+    music.snapshot = () => ({ ...state, autoplay: Boolean(config.get().guilds['111111111111111111'].autoplay) })
+    const { app } = appFor({ config, music })
+    const command = mockInteraction({
+      commandName: 'autoplay',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect],
+    })
+    await app.handleInteraction(command.interaction)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, true)
+    assert.match(command.replies.at(-1).payload.content, /Autoplay is on/)
+
+    config.update((draft) => {
+      draft.guilds['111111111111111111'].djOnly = ['autoplay']
+    })
+    const denied = mockInteraction({
+      kind: 'button',
+      customId: 'np:autoplay',
+      botChannelId: '444444444444444444',
+    })
+    await app.handleInteraction(denied.interaction)
+    assert.match(denied.replies[0].payload.content, /DJ role/)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, true)
+
+    const allowed = mockInteraction({
+      kind: 'button',
+      customId: 'np:autoplay',
+      botChannelId: '444444444444444444',
+      roles: ['555555555555555555'],
+    })
+    await app.handleInteraction(allowed.interaction)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, false)
+    assert.match(JSON.stringify(allowed.replies), /Autoplay off/)
   })
 })

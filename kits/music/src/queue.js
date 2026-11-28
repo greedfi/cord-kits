@@ -167,6 +167,53 @@ export function back(state, maxSize = Number.POSITIVE_INFINITY) {
   }
 }
 
+const TRACKING_PARAMS = new Set(['si', 'feature'])
+
+export function normalizeTrackUrl(value) {
+  let url
+  try {
+    url = new URL(String(value))
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  url.hash = ''
+  for (const key of [...url.searchParams.keys()]) {
+    const name = key.toLowerCase()
+    if (TRACKING_PARAMS.has(name) || name.startsWith('utm_')) url.searchParams.delete(key)
+  }
+  url.searchParams.sort()
+  const path = url.pathname.replace(/\/+$/, '') || '/'
+  return `${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`
+}
+
+export function trackIdentity(track) {
+  if (!track) return null
+  if (track.soundcloudId != null && String(track.soundcloudId).length > 0) return `sc:${track.soundcloudId}`
+  const url = normalizeTrackUrl(track.url)
+  return url ? `url:${url}` : null
+}
+
+export function splitDuplicates(state, tracks) {
+  const seen = new Set()
+  for (const track of [state?.current, ...(state?.tracks ?? [])]) {
+    const key = trackIdentity(track)
+    if (key) seen.add(key)
+  }
+  const accepted = []
+  const skipped = []
+  for (const track of tracks) {
+    const key = trackIdentity(track)
+    if (key && seen.has(key)) {
+      skipped.push(track)
+      continue
+    }
+    if (key) seen.add(key)
+    accepted.push(track)
+  }
+  return { accepted, skipped }
+}
+
 export function stop(state) {
   return { ...state, current: null, tracks: [], offsetMs: 0, paused: false, startedAt: null }
 }

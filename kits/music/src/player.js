@@ -11,7 +11,7 @@ import {
 } from '@discordjs/voice'
 import { ChannelType } from 'discord.js'
 import { missingVoicePermissions, voiceAllowed, voicePermissionMessage } from './access.js'
-import { redact } from './env.js'
+import { configuredSeconds, redact } from './env.js'
 import { ffmpegArguments, filterRate } from './filters.js'
 import {
   back as backTrack,
@@ -28,6 +28,7 @@ import {
   seekTo,
   setVolume,
   shuffleTracks,
+  splitDuplicates,
   stop as stopQueue,
 } from './queue.js'
 import { rejoinDelayMs } from './sessions.js'
@@ -117,6 +118,7 @@ export function createMusic(configStore, deps = {}) {
       intentional: false,
       rejoinTimer: null,
       sleepTimer: null,
+      aloneTimer: null,
       rejoinAttempt: 0,
     }
     player.on('error', (error) => {
@@ -169,6 +171,75 @@ export function createMusic(configStore, deps = {}) {
     return Boolean(until && until > now())
   }
 
+  function keepingQueue(guildId) {
+    return settings(guildId).stayConnected && !sleeping(guildId)
+  }
+
+  function aloneDelayMs(guildId) {
+    return configuredSeconds({
+      env: deps.env ?? process.env,
+      name: 'ALONE_TIMEOUT_SECONDS',
+      configured: settings(guildId).aloneTimeoutSeconds,
+      fallback: 120,
+    }) * 1000
+  }
+
+  function humanListeners(channel) {
+    const members = channel?.members
+    if (!members) return null
+    const list = typeof members.values === 'function'
+      ? [...members.values()]
+      : (Array.isArray(members) ? members : [])
+    if (list.length === 0) return null
+    return list.filter((member) => member?.user?.bot !== true && member?.bot !== true).length
+  }
+
+  function armAlone(guildId) {
+    const session = sessions.get(guildId)
+    if (!session) return
+    session.aloneTimer?.cancel()
+    session.aloneTimer = null
+    if (closed || session.intentional) return
+    if (settings(guildId).stayConnected) return
+    const delay = aloneDelayMs(guildId)
+    if (delay <= 0) return
+    const status = session.connection?.state?.status
+    if (!session.connection || status === voice.VoiceConnectionStatus.Destroyed) return
+    const count = humanListeners(session.channel)
+    if (count == null || count > 0) return
+    const timer = schedule(() => {
+      if (session.aloneTimer !== timer) return null
+      session.aloneTimer = null
+      return lock(guildId, async () => {
+        if (session.aloneTimer) return
+        if (settings(guildId).stayConnected || sleeping(guildId)) return
+        const present = humanListeners(session.channel)
+        if (present == null || present > 0) return
+        const live = session.connection
+          && session.connection.state?.status !== voice.VoiceConnectionStatus.Destroyed
+        if (!live) return
+        await halt(guildId, 'Left the voice channel.', { retire: true })
+      }).catch(logError)
+    }, delay)
+    session.aloneTimer = timer
+  }
+
+  async function signalTrack(guildId) {
+    try {
+      await deps.onTrackChange?.(guildId)
+    } catch (error) {
+      console.error(redact(error.message))
+    }
+  }
+
+  async function endSession(guildId) {
+    try {
+      await deps.onSessionEnd?.(guildId)
+    } catch (error) {
+      console.error(redact(error.message))
+    }
+  }
+
   async function showStatus(channel, text) {
     if (!deps.setVoiceStatus || !channel) return
     try {
@@ -186,11 +257,17 @@ export function createMusic(configStore, deps = {}) {
     if (!session) return
     if (next.status === voice.VoiceConnectionStatus.Destroyed) {
       if (session.connection === connection) session.connection = null
+      if (session.intentional || closed) return
+      if (keepingQueue(guildId)) {
+        scheduleRejoin(guildId)
+        return
+      }
+      lock(guildId, () => abandon(guildId)).catch(logError)
       return
     }
     if (next.status !== voice.VoiceConnectionStatus.Disconnected) return
     if (session.intentional || closed) return
-    if (settings(guildId).stayConnected && !sleeping(guildId)) {
+    if (keepingQueue(guildId)) {
       scheduleRejoin(guildId)
       return
     }
@@ -198,14 +275,27 @@ export function createMusic(configStore, deps = {}) {
       voice.entersState(connection, voice.VoiceConnectionStatus.Signalling, 5_000),
       voice.entersState(connection, voice.VoiceConnectionStatus.Connecting, 5_000),
     ]).catch(() => {
-      if (session.connection !== connection || session.intentional) return
-      session.intentional = true
-      try {
-        connection.destroy()
-      } catch (error) {
-        console.error(redact(error.message))
-      }
+      if (session.intentional || closed) return
+      if (session.connection && session.connection !== connection) return
+      lock(guildId, () => abandon(guildId)).catch(logError)
     })
+  }
+
+  async function abandon(guildId, { force = false } = {}) {
+    const session = sessions.get(guildId)
+    if (!session || closed || session.intentional) return
+    if (!force && keepingQueue(guildId)) {
+      scheduleRejoin(guildId)
+      return
+    }
+    const queue = queues.get(guildId)
+    const busy = Boolean(queue?.current || queue?.tracks.length || session.connection)
+    if (!busy) {
+      disconnect(guildId, { clear: true })
+      await endSession(guildId)
+      return
+    }
+    await halt(guildId, 'Left the voice channel.', { retire: true })
   }
 
   function scheduleRejoin(guildId) {
@@ -264,6 +354,7 @@ export function createMusic(configStore, deps = {}) {
       session.connection.subscribe(session.player)
       session.channel = channel
       if (settings(guildId).stayConnected) remember(guildId, channel.id)
+      armAlone(guildId)
       return session.connection
     }
     if (
@@ -296,6 +387,7 @@ export function createMusic(configStore, deps = {}) {
         if (!queueFor(guildId).paused && session.player.state?.status === voice.AudioPlayerStatus.Paused) {
           session.player.unpause()
         }
+        armAlone(guildId)
         return session.connection
       }
     }
@@ -322,12 +414,14 @@ export function createMusic(configStore, deps = {}) {
       await voice.entersState(connection, voice.VoiceConnectionStatus.Ready, 15_000)
     } catch {
       logVoiceTimeout(connection)
+      session.intentional = true
       try {
         connection.destroy()
       } catch (error) {
         console.error(redact(error.message))
       }
       if (session.connection === connection) session.connection = null
+      session.intentional = false
       throw new Error('Could not connect to the voice channel.')
     }
     connection.subscribe(session.player)
@@ -336,6 +430,7 @@ export function createMusic(configStore, deps = {}) {
     if (!queueFor(guildId).paused && session.player.state?.status === voice.AudioPlayerStatus.Paused) {
       session.player.unpause()
     }
+    armAlone(guildId)
     return connection
   }
 
@@ -494,9 +589,13 @@ export function createMusic(configStore, deps = {}) {
   async function settleEmpty(guildId) {
     const session = sessions.get(guildId)
     await showStatus(session?.channel, null)
-    await notify(guildId)
-    if (settings(guildId).stayConnected && !sleeping(guildId)) return
+    if (keepingQueue(guildId)) {
+      await notify(guildId)
+      return
+    }
+    queues.set(guildId, stopQueue(queues.get(guildId) ?? queueFor(guildId)))
     disconnect(guildId, { clear: true })
+    await endSession(guildId)
   }
 
   async function advance(guildId, { natural }) {
@@ -516,6 +615,7 @@ export function createMusic(configStore, deps = {}) {
       if (!step.track) break
       try {
         await startCurrent(guildId)
+        await signalTrack(guildId)
         return true
       } catch (error) {
         console.error(redact(`Playback failed: ${error.message}`))
@@ -554,6 +654,10 @@ export function createMusic(configStore, deps = {}) {
       session.sleepTimer.cancel()
       session.sleepTimer = null
     }
+    if (session.aloneTimer) {
+      session.aloneTimer.cancel()
+      session.aloneTimer = null
+    }
     killFfmpeg(session)
     session.token += 1
     try {
@@ -583,13 +687,21 @@ export function createMusic(configStore, deps = {}) {
     return message
   }
 
-  async function play(guildId, channel, tracks, placement = 'end') {
+  async function play(guildId, channel, tracks, placement = 'end', options = {}) {
     const existing = queues.get(guildId) ?? queueFor(guildId)
+    const allowDuplicate = options?.allowDuplicate === true
+    const split = allowDuplicate
+      ? { accepted: tracks, skipped: [] }
+      : splitDuplicates(existing, tracks)
+    if (split.accepted.length === 0) {
+      const label = safeLabel(split.skipped[0]?.title || split.skipped[0]?.url)
+      return { ok: false, duplicate: true, message: `Already in the queue: **${label}**.` }
+    }
     const idle = existing.current == null
     let result
-    if (placement === 'skip' && existing.current) result = replaceCurrent(existing, tracks, limit(guildId))
-    else if (placement === 'top' && existing.current) result = insertFront(existing, tracks, limit(guildId))
-    else result = enqueueMany(existing, tracks, limit(guildId))
+    if (placement === 'skip' && existing.current) result = replaceCurrent(existing, split.accepted, limit(guildId))
+    else if (placement === 'top' && existing.current) result = insertFront(existing, split.accepted, limit(guildId))
+    else result = enqueueMany(existing, split.accepted, limit(guildId))
     if (result.accepted.length === 0) {
       return { ok: false, message: `The queue is full (${limit(guildId)}).` }
     }
@@ -605,6 +717,7 @@ export function createMusic(configStore, deps = {}) {
       session.token += 1
       session.player.stop(true)
       await startOrAdvance(guildId)
+      await signalTrack(guildId)
     } else if (idle) {
       const started = await advance(guildId, { natural: true })
       if (!started) {
@@ -612,10 +725,16 @@ export function createMusic(configStore, deps = {}) {
         queues.set(guildId, existing)
         throw failure ?? new Error('Could not start playback. Check ffmpeg and the URL.')
       }
+    } else {
+      await signalTrack(guildId)
     }
     const waiting = queues.get(guildId)?.tracks.length ?? 0
     let message = describe(result, placement, idle)
     if (waiting > 0) message += ` ${waiting} waiting.`
+    if (split.skipped.length > 0) {
+      const label = safeLabel(split.skipped[0].title || split.skipped[0].url)
+      message += ` Already queued: **${label}**.`
+    }
     return { ok: true, message }
   }
 
@@ -657,12 +776,15 @@ export function createMusic(configStore, deps = {}) {
         positionMs: playedMs(queue, now(), filterRate(queue.filter)),
         connected,
         channelId: session?.channel?.id ?? null,
+        autoplay: Boolean(prefs.autoplay),
       }
     },
     settled(guildId) {
       return tails.get(guildId) ?? Promise.resolve()
     },
-    play: (guildId, channel, tracks, placement) => lock(guildId, () => play(guildId, channel, tracks, placement)),
+    play: (guildId, channel, tracks, placement, options) => (
+      lock(guildId, () => play(guildId, channel, tracks, placement, options))
+    ),
     async skip(guildId) {
       return lock(guildId, async () => {
         const existing = queues.get(guildId)
@@ -681,6 +803,7 @@ export function createMusic(configStore, deps = {}) {
         await startOrAdvance(guildId)
         const playing = queues.get(guildId)?.current
         if (!playing) return { ok: true, message: 'Skipped. The queue is empty.' }
+        await signalTrack(guildId)
         return { ok: true, message: `Skipped. Now playing **${safeLabel(playing.title || playing.url)}**.` }
       })
     },
@@ -695,6 +818,7 @@ export function createMusic(configStore, deps = {}) {
         }
         queues.set(guildId, result.state)
         await restart(guildId)
+        await signalTrack(guildId)
         return { ok: true, message: `Back to **${safeLabel(result.track.title || result.track.url)}**.` }
       })
     },
@@ -738,7 +862,7 @@ export function createMusic(configStore, deps = {}) {
       return lock(guildId, async () => halt(guildId, 'Stopped playback and cleared the queue.'))
     },
     leave(guildId) {
-      return lock(guildId, async () => halt(guildId, 'Left the voice channel.'))
+      return lock(guildId, async () => halt(guildId, 'Left the voice channel.', { retire: true }))
     },
     join(guildId, channel) {
       return lock(guildId, async () => {
@@ -839,9 +963,7 @@ export function createMusic(configStore, deps = {}) {
           if (session.sleepTimer !== timer) return null
           session.sleepTimer = null
           return lock(guildId, async () => {
-            const channel = disconnect(guildId, { clear: true })
-            queues.set(guildId, stopQueue(queueFor(guildId)))
-            await showStatus(channel, null)
+            await halt(guildId, 'Left the voice channel.', { retire: true })
           }).catch(logError)
         }, minutes * 60_000)
         session.sleepTimer = timer
@@ -855,9 +977,27 @@ export function createMusic(configStore, deps = {}) {
           session?.rejoinTimer?.cancel()
           if (session) session.rejoinTimer = null
           stateStore?.put(guildId, { channelId: null, sleepUntil: null })
+          const status = session?.connection?.state?.status
+          const connected = status === voice.VoiceConnectionStatus.Ready
+            || status === voice.VoiceConnectionStatus.Connecting
+            || status === voice.VoiceConnectionStatus.Signalling
+          if (!connected) {
+            if (session) session.intentional = false
+            await abandon(guildId, { force: true })
+            return
+          }
+          armAlone(guildId)
           return
         }
+        session?.aloneTimer?.cancel()
+        if (session) session.aloneTimer = null
         if (session?.channel) remember(guildId, session.channel.id)
+      })
+    },
+    notePresence(guildId) {
+      return lock(guildId, async () => {
+        if (!sessions.has(guildId)) return
+        armAlone(guildId)
       })
     },
     restore() {
@@ -897,7 +1037,7 @@ export function createMusic(configStore, deps = {}) {
     return { ok: true, message: 'Seeked.' }
   }
 
-  async function halt(guildId, message) {
+  async function halt(guildId, message, { retire = false } = {}) {
     const queue = queues.get(guildId)
     const session = sessions.get(guildId)
     const busy = Boolean(queue?.current || queue?.tracks.length || session?.connection)
@@ -909,7 +1049,8 @@ export function createMusic(configStore, deps = {}) {
     queues.set(guildId, stopQueue(queue ?? queueFor(guildId)))
     const channel = disconnect(guildId, { clear: true })
     await showStatus(channel, null)
-    await notify(guildId)
+    if (retire) await endSession(guildId)
+    else await notify(guildId)
     return { ok: true, message }
   }
 

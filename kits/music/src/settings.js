@@ -17,6 +17,8 @@ export function guildSettings(config, guildId) {
     requestChannelId: guild.requestChannelId ?? null,
     requestAutoDelete: guild.requestAutoDelete ?? false,
     requestCommandsOnly: guild.requestCommandsOnly ?? false,
+    aloneTimeoutSeconds: guild.aloneTimeoutSeconds ?? config.aloneTimeoutSeconds,
+    statusDeleteSeconds: guild.statusDeleteSeconds ?? config.statusDeleteSeconds,
   }
 }
 

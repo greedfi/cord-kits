@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPanels, createProgressLoop } from '../src/runtime.js'
+import { createPanelPoster, createPanels, createProgressLoop } from '../src/runtime.js'
 import { PROGRESS_INTERVAL_MS } from '../src/nowplaying.js'
 
 function store() {
@@ -141,5 +141,157 @@ describe('player panel', () => {
       await loop.push('111111111111111111', 'action')
       assert.equal(panels.get('111111111111111111'), null)
     }
+  })
+
+  test('repost deletes the previous panel and falls back to disabled buttons', async () => {
+    const guild = '111111111111111111'
+    const saved = store()
+    saved.put(guild, { panelChannelId: '222222222222222222', panelMessageId: 'old' })
+    const deleted = []
+    const edits = []
+    let next = 0
+    const channel = { id: '222222222222222222' }
+    const body = {
+      components: [{
+        type: 1,
+        components: [{ type: 2, custom_id: 'np:stop', label: 'Stop', style: 4 }],
+      }],
+    }
+    const panels = createPanels({
+      store: saved,
+      editMessage: async (target, payload) => { edits.push({ target, payload }) },
+      sendMessage: async () => ({ id: `new-${next += 1}` }),
+      deleteMessage: async (target) => { deleted.push(target.messageId) },
+    })
+    await panels.repost(guild, channel, body)
+    assert.deepEqual(deleted, ['old'])
+    assert.equal(edits.length, 0)
+    assert.equal(panels.get(guild).messageId, 'new-1')
+
+    const denied = []
+    const fallback = createPanels({
+      store: saved,
+      editMessage: async (target, payload) => { denied.push({ target, payload }) },
+      sendMessage: async () => ({ id: 'new-2' }),
+      deleteMessage: async () => { throw Object.assign(new Error('missing'), { code: 50013 }) },
+    })
+    await fallback.repost(guild, channel, body)
+    assert.equal(denied.length, 1)
+    assert.equal(denied[0].target.messageId, 'new-1')
+    assert.equal(denied[0].payload.components[0].components[0].disabled, true)
+    assert.equal(fallback.get(guild).messageId, 'new-2')
+
+    const unknown = createPanels({
+      store: saved,
+      editMessage: async () => { throw Object.assign(new Error('gone'), { code: 10008 }) },
+      sendMessage: async () => ({ id: 'new-3' }),
+      deleteMessage: async () => { throw Object.assign(new Error('gone'), { code: 10008 }) },
+    })
+    await unknown.repost(guild, channel, body)
+    assert.equal(unknown.get(guild).messageId, 'new-3')
+
+    const progressEdits = []
+    const watching = createPanels({
+      store: saved,
+      editMessage: async (target, payload) => { progressEdits.push({ target, payload }) },
+      sendMessage: async () => ({ id: 'unused' }),
+    })
+    const loop = createProgressLoop({
+      music: { snapshot: () => snapshot({ title: 'Song', durationMs: 60_000, requestedByTag: 'ada' }) },
+      panels: watching,
+      now: () => PROGRESS_INTERVAL_MS,
+      schedule: () => ({ cancel() {} }),
+      interval: () => ({ cancel() {} }),
+    })
+    await loop.push(guild, 'progress')
+    assert.equal(progressEdits[0].target.messageId, 'new-3')
+  })
+
+  test('a burst of panel reposts becomes one send, and concurrent triggers do not overlap', async () => {
+    const guild = '111111111111111111'
+    const saved = store()
+    const channel = { id: '222222222222222222' }
+    const timers = []
+    let next = 0
+    const burst = []
+    const panels = createPanels({
+      store: saved,
+      editMessage: async () => {},
+      sendMessage: async () => {
+        const id = `burst-${next += 1}`
+        burst.push(id)
+        return { id }
+      },
+      deleteMessage: async () => {},
+    })
+    const poster = createPanelPoster({
+      panels,
+      music: {
+        snapshot: () => snapshot({ title: 'Song', durationMs: 10_000, requestedByTag: 'ada' }),
+      },
+      now: () => 0,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+      delay: 1_600,
+    })
+    for (let count = 0; count < 5; count += 1) poster.request(guild, channel)
+    assert.equal(timers.length, 1)
+    assert.equal(timers[0].ms, 1_600)
+    await timers[0].fn()
+    assert.equal(burst.length, 1)
+    assert.equal(panels.get(guild).messageId, 'burst-1')
+
+    const gates = []
+    let active = 0
+    let max = 0
+    let live = 0
+    const concurrentSaved = store()
+    const concurrent = createPanels({
+      store: concurrentSaved,
+      editMessage: async () => {},
+      sendMessage: async () => {
+        active += 1
+        max = Math.max(max, active)
+        live += 1
+        const id = `live-${live}`
+        await new Promise((resolve) => { gates.push(resolve) })
+        active -= 1
+        return { id }
+      },
+      deleteMessage: async () => {},
+    })
+    const timers2 = []
+    const second = createPanelPoster({
+      panels: concurrent,
+      music: {
+        snapshot: () => snapshot({ title: 'Song', durationMs: 10_000, requestedByTag: 'ada' }),
+      },
+      now: () => 0,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers2.push(timer)
+        return timer
+      },
+    })
+    second.request(guild, channel)
+    const pending = timers2[0].fn()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(live, 1)
+    second.request(guild, channel)
+    second.request(guild, channel)
+    assert.equal(live, 1)
+    assert.equal(max, 1)
+    gates.shift()()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(live, 2)
+    assert.equal(max, 1)
+    gates.shift()()
+    await pending
+    assert.equal(max, 1)
+    assert.equal(concurrent.get(guild).messageId, 'live-2')
+    assert.equal(timers2.length, 1)
   })
 })

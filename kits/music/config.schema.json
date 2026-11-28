@@ -12,6 +12,8 @@
     "autoplay": { "type": "boolean" },
     "stayConnected": { "type": "boolean" },
     "filter": { "enum": ["off", "bassboost", "nightcore", "8d"] },
+    "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+    "statusDeleteSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
     "guilds": {
       "type": "object",
       "propertyNames": { "pattern": "^[0-9]{17,20}$" },
@@ -29,6 +31,8 @@
         "autoplay": { "type": "boolean" },
         "stayConnected": { "type": "boolean" },
         "filter": { "enum": ["off", "bassboost", "nightcore", "8d"] },
+        "aloneTimeoutSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+        "statusDeleteSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
         "djRoleId": { "type": ["string", "null"], "pattern": "^[0-9]{17,20}$" },
         "djOnly": {
           "type": "array",
@@ -37,7 +41,7 @@
             "enum": [
               "play", "playfile", "playskip", "playtop", "search", "pause", "resume", "skip", "back",
               "replay", "stop", "loop", "shuffle", "move", "remove", "clear", "seek",
-              "forward", "rewind", "volume", "join", "leave", "sleep", "filter", "playlist"
+              "forward", "rewind", "volume", "join", "leave", "sleep", "filter", "autoplay", "playlist"
             ]
           }
         },

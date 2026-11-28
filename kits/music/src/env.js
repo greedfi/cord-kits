@@ -40,6 +40,16 @@ export function redact(text) {
   return value.replace(/([?&]client_id=)[^&\s]+/gi, '$1[redacted]')
 }
 
+export function configuredSeconds({ env = process.env, name, configured, fallback }) {
+  const raw = env?.[name]?.trim()
+  if (raw) {
+    const value = Number(raw)
+    if (Number.isInteger(value) && value >= 0 && value <= 86_400) return value
+  }
+  if (Number.isInteger(configured) && configured >= 0 && configured <= 86_400) return configured
+  return fallback
+}
+
 export function requestChannelEnabled(env = process.env) {
   const raw = env.ENABLE_REQUEST_CHANNEL?.trim().toLowerCase()
   return raw === '1' || raw === 'true' || raw === 'yes'
