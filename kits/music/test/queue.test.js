@@ -65,9 +65,10 @@ describe('queue', () => {
     assert.equal(ended.state.current, null)
 
     const playing = promote(second.state)
-    const stopped = stop(playing.state)
+    const stopped = stop({ ...playing.state, history: [track('https://example.com/old.mp3', 'Old')] })
     assert.equal(stopped.current, null)
     assert.deepEqual(stopped.tracks, [])
+    assert.deepEqual(stopped.history, [])
     assert.equal(playing.state.current.title, 'A')
   })
 

@@ -234,6 +234,8 @@ export function createProgressLoop({
       await panels.edit(target, body)
     } catch (error) {
       if (!missingPanel(error)) throw error
+      const current = panels.get(guildId)
+      if (current?.messageId !== target.messageId || current?.channelId !== target.channelId) return
       panels.forget?.(guildId)
       sent.delete(guildId)
     }
@@ -361,6 +363,15 @@ export function createRuntime({
   }
 }
 
+export function voiceUpdateMatters(botChannelId, botId, oldState, newState) {
+  const memberId = newState?.member?.id ?? newState?.id ?? oldState?.member?.id ?? oldState?.id
+  if (botId && memberId === botId) return true
+  if (!botChannelId) return false
+  const oldId = oldState?.channelId ?? null
+  const newId = newState?.channelId ?? null
+  return oldId === botChannelId || newId === botChannelId
+}
+
 export function attachClient(client, runtime) {
   client.on(Events.InteractionCreate, (interaction) => {
     runtime.app.handleInteraction(interaction).catch(logError)
@@ -373,6 +384,17 @@ export function attachClient(client, runtime) {
   client.on(Events.VoiceStateUpdate, (oldState, newState) => {
     const guildId = newState?.guild?.id ?? oldState?.guild?.id
     if (!guildId || !runtime.music?.notePresence) return
-    runtime.music.notePresence(guildId).catch(logError)
+    const botId = newState?.guild?.members?.me?.id
+      ?? oldState?.guild?.members?.me?.id
+      ?? newState?.client?.user?.id
+      ?? oldState?.client?.user?.id
+      ?? null
+    const botChannelId = runtime.music.voiceChannelId?.(guildId) ?? null
+    if (!voiceUpdateMatters(botChannelId, botId, oldState, newState)) return
+    try {
+      runtime.music.notePresence(guildId)
+    } catch (error) {
+      logError(error)
+    }
   })
 }

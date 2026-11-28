@@ -15,7 +15,7 @@ function appFor(extra = {}) {
     get() { return null },
     ids() { return [] },
   }
-  const progress = { async push() {}, mark() {}, stop() {} }
+  const progress = extra.progress ?? { async push() {}, mark() {}, stop() {} }
   const sent = []
   const app = createApp({
     config,
@@ -670,5 +670,165 @@ describe('interaction routing', () => {
     await app.handleInteraction(allowed.interaction)
     assert.equal(config.get().guilds['111111111111111111'].autoplay, false)
     assert.match(JSON.stringify(allowed.replies), /Autoplay off/)
+  })
+
+  test('a search pick posts a panel and its confirmation deletes itself', async () => {
+    const requests = []
+    const timers = []
+    const deleted = []
+    const channel = { id: '222222222222222222', send: async (body) => body }
+    const message = { id: 'confirm', async delete() { deleted.push(this.id) } }
+    const { app } = appFor({
+      poster: { request(guildId, textChannel) { requests.push({ guildId, textChannel }) } },
+      statusDeleteMs: 10_000,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+      resolveTracks: async () => [{
+        kind: 'soundcloud',
+        title: 'First',
+        url: 'https://soundcloud.com/a/first',
+      }],
+    })
+    const search = mockInteraction({
+      commandName: 'search',
+      options: { query: 'song' },
+      botChannelId: null,
+    })
+    search.interaction.channel = channel
+    await app.handleInteraction(search.interaction)
+    const pick = mockInteraction({
+      kind: 'select',
+      customId: 'search:pick',
+      values: ['0'],
+      botChannelId: null,
+    })
+    pick.interaction.channel = channel
+    pick.interaction.fetchReply = async () => message
+    await app.handleInteraction(pick.interaction)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].textChannel.id, channel.id)
+    assert.match(pick.replies.at(-1).payload.content, /Playing/)
+    assert.equal(timers[0].ms, 10_000)
+    await timers[0].fn()
+    assert.deepEqual(deleted, ['confirm'])
+  })
+
+  test('a stale panel button updates the live panel and does not say it is gone', async () => {
+    const edits = []
+    const panels = {
+      get: () => ({ channelId: '222222222222222222', messageId: 'current' }),
+      async edit(target, body) { edits.push({ target, body }) },
+      async show() {},
+      async save() {},
+      ids() { return [] },
+    }
+    const { app, music } = appFor({ panels })
+    const button = mockInteraction({
+      kind: 'button',
+      customId: 'np:skip',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    button.interaction.message = {
+      id: 'stale',
+      async edit(body) { edits.push({ stale: body }) },
+    }
+    await app.handleInteraction(button.interaction)
+    assert.equal(music.calls.at(-1)[0], 'skip')
+    const disabled = edits.find((entry) => entry.stale).stale.components[0].components
+    assert.equal(disabled.every((component) => component.disabled), true)
+    assert.equal(edits.some((entry) => entry.target?.messageId === 'current'), true)
+    assert.equal(JSON.stringify(button.replies).includes('gone'), false)
+  })
+
+  test('settings autoplay refreshes the panel button', async () => {
+    const pushes = []
+    const config = memoryConfig(structuredClone(baseConfig))
+    const { app } = appFor({
+      config,
+      progress: {
+        async push(...args) { pushes.push(args) },
+        mark() {},
+        stop() {},
+      },
+    })
+    const command = mockInteraction({
+      commandName: 'settings',
+      options: { subcommand: 'autoplay', enabled: true },
+      permissions: [PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(command.interaction)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, true)
+    assert.deepEqual(pushes, [['111111111111111111', 'action']])
+  })
+
+  test('a guild status delay wins over the root value, and the env value wins over both', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.statusDeleteSeconds = 10
+      draft.guilds['111111111111111111'].statusDeleteSeconds = 3
+    })
+    const timers = []
+    function remember(fn, ms) {
+      const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+      timers.push(timer)
+      return timer
+    }
+    const music = stubMusic()
+    music.pause = async () => ({ ok: true, message: 'Paused.' })
+    const channel = { id: '222222222222222222', send: async (body) => body }
+    const guildApp = appFor({
+      config,
+      music,
+      poster: { request() {} },
+      schedule: remember,
+    })
+    const paused = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+    })
+    paused.interaction.channel = channel
+    paused.interaction.fetchReply = async () => ({ async delete() {} })
+    await guildApp.app.handleInteraction(paused.interaction)
+    assert.equal(timers.at(-1).ms, 3_000)
+
+    const envApp = appFor({
+      config,
+      music,
+      poster: { request() {} },
+      schedule: remember,
+      env: { STATUS_DELETE_SECONDS: '7' },
+    })
+    const again = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+    })
+    again.interaction.channel = channel
+    again.interaction.fetchReply = async () => ({ async delete() {} })
+    await envApp.app.handleInteraction(again.interaction)
+    assert.equal(timers.at(-1).ms, 7_000)
+  })
+
+  test('setdjonly matches the command name without case', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    const { app } = appFor({ config })
+    const command = mockInteraction({
+      commandName: 'setdjonly',
+      options: { command: 'PlayFile', enabled: true },
+      permissions: [PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(command.interaction)
+    assert.match(command.replies.at(-1).payload.content, /\/playfile/)
+    assert.equal(config.get().guilds['111111111111111111'].djOnly.includes('playfile'), true)
+    const unknown = mockInteraction({
+      commandName: 'setdjonly',
+      options: { command: 'nope', enabled: true },
+      permissions: [PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(unknown.interaction)
+    assert.match(unknown.replies.at(-1).payload.content, /Unknown command/)
   })
 })

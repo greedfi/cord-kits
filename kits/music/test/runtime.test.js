@@ -1,6 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPanelPoster, createPanels, createProgressLoop } from '../src/runtime.js'
+import { Events } from 'discord.js'
+import { attachClient, createPanelPoster, createPanels, createProgressLoop, voiceUpdateMatters } from '../src/runtime.js'
 import { PROGRESS_INTERVAL_MS } from '../src/nowplaying.js'
 
 function store() {
@@ -141,6 +142,68 @@ describe('player panel', () => {
       await loop.push('111111111111111111', 'action')
       assert.equal(panels.get('111111111111111111'), null)
     }
+  })
+
+  test('a late edit of the old panel does not forget the panel that replaced it', async () => {
+    const guild = '111111111111111111'
+    const saved = store()
+    saved.put(guild, { panelChannelId: '222222222222222222', panelMessageId: 'old' })
+    const panels = createPanels({
+      store: saved,
+      editMessage: async () => { throw Object.assign(new Error('old'), { code: 10008 }) },
+      sendMessage: async () => ({ id: 'unused' }),
+    })
+    const loop = createProgressLoop({
+      music: { snapshot: () => snapshot({ title: 'Song', durationMs: 1000 }) },
+      panels: {
+        get: () => panels.get(guild),
+        async edit() {
+          saved.put(guild, { panelChannelId: '222222222222222222', panelMessageId: 'new' })
+          throw Object.assign(new Error('old'), { code: 10008 })
+        },
+        forget: (id) => panels.forget(id),
+      },
+      now: () => PROGRESS_INTERVAL_MS,
+      schedule: () => ({ cancel() {} }),
+      interval: () => ({ cancel() {} }),
+    })
+    await loop.push(guild, 'action')
+    assert.equal(panels.get(guild).messageId, 'new')
+  })
+
+  test('voice updates outside the bot channel do not reset alone tracking', () => {
+    const botChannel = '444444444444444444'
+    const botId = '999999999999999999'
+    const guild = {
+      id: '111111111111111111',
+      members: { me: { id: botId } },
+    }
+    assert.equal(voiceUpdateMatters(botChannel, botId, { channelId: 'other', id: 'human' }, { channelId: 'other', id: 'human' }), false)
+    assert.equal(voiceUpdateMatters(botChannel, botId, { channelId: botChannel, id: 'human' }, { channelId: botChannel, id: 'human' }), true)
+    assert.equal(voiceUpdateMatters(botChannel, botId, { channelId: 'other', id: botId }, { channelId: 'stage', id: botId }), true)
+    const calls = []
+    const client = {
+      events: {},
+      on(name, fn) { this.events[name] = fn },
+    }
+    attachClient(client, {
+      requestChannel: false,
+      app: { handleInteraction() {} },
+      music: {
+        voiceChannelId: () => botChannel,
+        notePresence(id) { calls.push(id) },
+      },
+    })
+    const update = client.events[Events.VoiceStateUpdate]
+    update(
+      { guild, channelId: '555555555555555555', id: 'human' },
+      { guild, channelId: '555555555555555555', id: 'human' },
+    )
+    update(
+      { guild, channelId: botChannel, id: 'human', mute: false },
+      { guild, channelId: botChannel, id: 'human', mute: true },
+    )
+    assert.deepEqual(calls, [guild.id])
   })
 
   test('repost deletes the previous panel and falls back to disabled buttons', async () => {

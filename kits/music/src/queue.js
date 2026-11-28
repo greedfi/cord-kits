@@ -215,7 +215,15 @@ export function splitDuplicates(state, tracks) {
 }
 
 export function stop(state) {
-  return { ...state, current: null, tracks: [], offsetMs: 0, paused: false, startedAt: null }
+  return {
+    ...state,
+    current: null,
+    tracks: [],
+    history: [],
+    offsetMs: 0,
+    paused: false,
+    startedAt: null,
+  }
 }
 
 export function clearWaiting(state) {

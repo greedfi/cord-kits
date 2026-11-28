@@ -780,6 +780,10 @@ describe('player', () => {
     const leaving = timers.at(-1)
     assert.equal(leaving.cancelled, false)
     assert.equal(leaving.ms, 120_000)
+    channel.members[0].mute = true
+    music.notePresence(guild)
+    assert.equal(leaving.cancelled, false)
+    assert.equal(timers.at(-1), leaving)
     await leaving.fn()
     await music.settled(guild)
     assert.equal(music.snapshot(guild).current, null)
@@ -792,6 +796,54 @@ describe('player', () => {
     await always.music.join(guild, empty)
     await always.music.notePresence(guild)
     assert.equal(always.timers.length, 0)
+  })
+
+  test('a mute does not extend the alone deadline, and destroy cancels the timer', async () => {
+    const channel = voiceChannel(guild, '444444444444444444')
+    channel.members = [{ id: 'bot', user: { bot: true } }]
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const { music, timers } = harness(playingConfig({ aloneTimeoutSeconds: 120 }), {
+      resolveStream: async (item) => {
+        await gate
+        return item.url
+      },
+    })
+    const pending = music.play(guild, channel, [track('A'), track('B')])
+    await new Promise((resolve) => setImmediate(resolve))
+    const armed = timers.at(-1)
+    assert.equal(armed.ms, 120_000)
+    music.notePresence(guild)
+    assert.equal(armed.cancelled, false)
+    assert.equal(timers.at(-1), armed)
+    release()
+    await pending
+    await music.settled(guild)
+    assert.equal(armed.cancelled, false)
+    assert.equal(timers.filter((timer) => timer.ms === 120_000 && !timer.cancelled).length, 1)
+
+    music.destroy()
+    assert.equal(armed.cancelled, true)
+    await armed.fn()
+    assert.equal(music.snapshot(guild).connected, false)
+  })
+
+  test('stop and leave drop history so back cannot restore it', async () => {
+    const { music } = harness(playingConfig())
+    const channel = voiceChannel(guild, '444444444444444444')
+    await music.play(guild, channel, [track('A'), track('B')])
+    await music.skip(guild)
+    assert.equal(music.snapshot(guild).current.title, 'B')
+    assert.equal(music.snapshot(guild).history.length > 0, true)
+    await music.stop(guild)
+    assert.deepEqual(music.snapshot(guild).history, [])
+    assert.equal((await music.back(guild)).ok, false)
+
+    await music.play(guild, channel, [track('C'), track('D')])
+    await music.skip(guild)
+    await music.leave(guild)
+    assert.deepEqual(music.snapshot(guild).history, [])
+    assert.equal((await music.back(guild)).ok, false)
   })
 
   test('a duplicate is refused unless allow_duplicate is set', async () => {

@@ -194,19 +194,28 @@ export function createMusic(configStore, deps = {}) {
     return list.filter((member) => member?.user?.bot !== true && member?.bot !== true).length
   }
 
+  function clearAlone(session) {
+    session?.aloneTimer?.cancel()
+    if (session) session.aloneTimer = null
+  }
+
   function armAlone(guildId) {
     const session = sessions.get(guildId)
     if (!session) return
-    session.aloneTimer?.cancel()
-    session.aloneTimer = null
-    if (closed || session.intentional) return
-    if (settings(guildId).stayConnected) return
-    const delay = aloneDelayMs(guildId)
-    if (delay <= 0) return
     const status = session.connection?.state?.status
-    if (!session.connection || status === voice.VoiceConnectionStatus.Destroyed) return
+    const inactive = closed
+      || session.intentional
+      || settings(guildId).stayConnected
+      || aloneDelayMs(guildId) <= 0
+      || !session.connection
+      || status === voice.VoiceConnectionStatus.Destroyed
     const count = humanListeners(session.channel)
-    if (count == null || count > 0) return
+    if (inactive || count == null || count > 0) {
+      if (inactive || count > 0) clearAlone(session)
+      return
+    }
+    if (session.aloneTimer) return
+    const delay = aloneDelayMs(guildId)
     const timer = schedule(() => {
       if (session.aloneTimer !== timer) return null
       session.aloneTimer = null
@@ -654,10 +663,7 @@ export function createMusic(configStore, deps = {}) {
       session.sleepTimer.cancel()
       session.sleepTimer = null
     }
-    if (session.aloneTimer) {
-      session.aloneTimer.cancel()
-      session.aloneTimer = null
-    }
+    clearAlone(session)
     killFfmpeg(session)
     session.token += 1
     try {
@@ -989,16 +995,16 @@ export function createMusic(configStore, deps = {}) {
           armAlone(guildId)
           return
         }
-        session?.aloneTimer?.cancel()
-        if (session) session.aloneTimer = null
+        clearAlone(session)
         if (session?.channel) remember(guildId, session.channel.id)
       })
     },
+    voiceChannelId(guildId) {
+      return sessions.get(guildId)?.channel?.id ?? null
+    },
     notePresence(guildId) {
-      return lock(guildId, async () => {
-        if (!sessions.has(guildId)) return
-        armAlone(guildId)
-      })
+      if (!sessions.has(guildId)) return
+      armAlone(guildId)
     },
     restore() {
       return lock('__restore__', () => restore())
@@ -1009,6 +1015,7 @@ export function createMusic(configStore, deps = {}) {
         session.intentional = true
         session.rejoinTimer?.cancel()
         session.sleepTimer?.cancel()
+        clearAlone(session)
         killFfmpeg(session)
         session.token += 1
         try {
