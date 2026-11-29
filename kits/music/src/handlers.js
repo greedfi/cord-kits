@@ -11,8 +11,9 @@ import { configuredSeconds, redact } from './env.js'
 import { fetchLyrics, lyricsMessage } from './lyrics.js'
 import { disablePanelButtons, isMissingMessage, nowPlayingPayload, SAFE_MENTIONS, searchMenu } from './nowplaying.js'
 import { formatQueue, parseClock, safeLabel } from './queue.js'
-import { resolveTracks as defaultResolveTracks } from './resolve.js'
+import { isSoundCloudCollectionUrl, resolveTracks as defaultResolveTracks } from './resolve.js'
 import { guildSettings, waitingLimit } from './settings.js'
+import { MAX_TRACKS_PER_PLAYLIST } from './playlists.js'
 import { isGuildMessageChannel } from './channels.js'
 import { SourceError } from './sources.js'
 
@@ -240,14 +241,11 @@ export function createApp(deps) {
   }
 
   async function playResolved(interaction, placement) {
-    const settings = settingsFor(interaction.guildId)
     const file = interaction.commandName === 'playfile'
     const tracks = await resolveTracks({
       query: file ? null : interaction.options.getString('query'),
       attachment: file ? interaction.options.getAttachment('file') : null,
-      mode: 'play',
-      limit: waitingLimit(settings),
-    })
+    }, { mode: 'one' })
     const result = await deps.music.play(
       interaction.guildId,
       userVoice(interaction),
@@ -330,11 +328,12 @@ export function createApp(deps) {
       return
     }
     if (sub === 'add' || sub === 'addtrack') {
-      const tracks = await resolveTracks({
-        query: interaction.options.getString('query', true),
-        mode: sub === 'addtrack' ? 'one' : 'play',
-        limit: 100,
-      })
+      const query = interaction.options.getString('query', true)
+      const collection = sub === 'add' && isSoundCloudCollectionUrl(query)
+      const tracks = await resolveTracks(
+        { query },
+        collection ? { mode: 'play', limit: MAX_TRACKS_PER_PLAYLIST } : { mode: 'one' },
+      )
       const result = store.addTracks({
         guildId: interaction.guildId,
         actorId,
@@ -402,11 +401,10 @@ export function createApp(deps) {
       return
     }
     if (commandName === 'search') {
-      const results = await resolveTracks({
-        query: interaction.options.getString('query', true),
-        mode: 'search',
-        limit: 10,
-      })
+      const results = await resolveTracks(
+        { query: interaction.options.getString('query', true) },
+        { mode: 'search', limit: 10 },
+      )
       rememberSearch(guildId, interaction.user.id, results)
       await present(interaction, { content: 'Pick a track.', ...searchMenu(results) })
       return
@@ -1004,11 +1002,7 @@ export function createApp(deps) {
       return
     }
     try {
-      const tracks = await resolveTracks({
-        query: content,
-        mode: 'one',
-        limit: waitingLimit(settings),
-      })
+      const tracks = await resolveTracks({ query: content }, { mode: 'one' })
       const result = await deps.music.play(message.guildId, voice, tagTracks(tracks, message.author), 'end')
       if (!result.ok) {
         const warning = await message.channel.send(plainMessage(result.message)).catch(logError)

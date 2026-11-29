@@ -100,11 +100,11 @@ Only one scope is kept. Guild mode clears this app's global commands. Global mod
 
 | Command | Behavior |
 | --- | --- |
-| `/play` | One required query: a song name or a URL. SoundCloud, audio files, and radio are detected. A name plays the top SoundCloud result. Optional `allow_duplicate` queues a song that is already playing or waiting. |
+| `/play` | One required query: a song name or a URL. SoundCloud, audio files, and radio are detected. A name queues the top SoundCloud result. A SoundCloud set, album, or playlist URL queues only its first track. Optional `allow_duplicate` queues a song that is already playing or waiting. |
 | `/playfile` | Play one required audio attachment. Same queue and permission checks as `/play`. |
 | `/playskip` | Play one query now and move the old song to history. Same optional `allow_duplicate`. |
 | `/playtop` | Add one query to the front of the queue. Same optional `allow_duplicate`. |
-| `/search` | SoundCloud results in a select menu. |
+| `/search` | Up to 10 SoundCloud matches in a select menu. Picking one queues that track. |
 | `/pause` `/resume` `/skip` `/back` `/replay` | Player controls. |
 | `/stop` `/leave` | `/stop` stops playback, clears the waiting queue, and leaves an idle player panel. `/leave` does that and also removes the panel. |
 | `/join` | Join your voice channel. |
@@ -131,9 +131,9 @@ When a new track starts or a song is queued, the bot posts a fresh player panel 
 
 Join a normal voice channel before playing. The bot needs View Channel, Connect, and Speak there, including on a category overwrite. Stage channels are not supported. The bot joins, deafens itself, and refuses YouTube, Spotify, Apple Music, non-http(s) URLs, and private or loopback hosts. The private-host check is best effort: ffmpeg resolves DNS again and can follow a later redirect.
 
-SoundCloud playlists queue up to the waiting-track cap. Each stream is resolved when it starts. A discovered client id is cached. A 401 or 403 drops that cache and discovers a new id once. `SOUNDCLOUD_CLIENT_ID` is never replaced. Direct files, radio playlist URLs (`.m3u`, `.m3u8`, `.pls`), and paths that look like `/stream`, `/radio`, `/live`, or `/listen` go to ffmpeg. Attachments must be audio and at most 25 MB.
+`/play`, `/playtop`, `/playskip`, `/playfile`, and the request channel each queue one track. A song name uses the top SoundCloud result. A SoundCloud set, album, or playlist URL queues only the first track on that page. `/playlist add` is how a whole SoundCloud set, album, or playlist is saved, up to 100 tracks. A song name or a single track added there is still one track, and `/playlist addtrack` is one track. `/playlist play` plays the saved list. Each stream is resolved when it starts. A discovered client id is cached. A 401 or 403 drops that cache and discovers a new id once. `SOUNDCLOUD_CLIENT_ID` is never replaced. Direct files, radio playlist URLs (`.m3u`, `.m3u8`, `.pls`), and paths that look like `/stream`, `/radio`, `/live`, or `/listen` go to ffmpeg. Attachments must be audio and at most 25 MB.
 
-Autoplay is off until `/autoplay` or `/settings autoplay` turns it on. The panel button shows on or off and toggles it. When the queue ends, autoplay appends one related SoundCloud track from the track's related endpoint, using the same client-id discovery as search. It skips the track that just played, anything still queued or in the recent history, and an artist already heard 3 times in that window.
+Autoplay is off until `/autoplay` or `/settings autoplay` turns it on. The panel button shows on or off and toggles it. Requesting a song does not fill the queue with search hits or related tracks. When the queue ends, and only then, autoplay appends one related SoundCloud track from the track's related endpoint, using the same client-id discovery as search. It skips the track that just played, anything still queued or in the recent history, and an artist already heard 3 times in that window.
 
 `/leave`, an empty queue, being alone past `aloneTimeoutSeconds`, `/sleep`, and a disconnect or kick that does not recover all clear the current track, the waiting queue, and the history `/back` would use. The player panel is removed, its update timer stops, and a sleep timer is cancelled. The next `/play` starts fresh. Saved playlists are not touched. `/stop` clears the same queue and history and disconnects, and it leaves the idle panel in place. `/settings autoplay` updates the panel button the same way `/autoplay` does.
 

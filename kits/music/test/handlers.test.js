@@ -2,8 +2,11 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ChannelType, MessageFlags, PermissionFlagsBits } from 'discord.js'
 import { createApp } from '../src/handlers.js'
+import { createPlaylistStore } from '../src/playlists.js'
 import { gatewayIntents } from '../src/permissions.js'
+import { resolveTracks } from '../src/resolve.js'
 import { attachClient } from '../src/runtime.js'
+import { tempDir } from './helpers.js'
 import { baseConfig, memoryConfig, mockInteraction, stubMusic } from './mock.js'
 
 function appFor(extra = {}) {
@@ -863,5 +866,200 @@ describe('interaction routing', () => {
     })
     await app.handleInteraction(unknown.interaction)
     assert.match(unknown.replies.at(-1).payload.content, /Unknown command/)
+  })
+
+  test('a request queues one track, and a set url queues its first track', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.autoplay = true
+      draft.guilds['111111111111111111'].requestChannelId = '222222222222222222'
+      draft.guilds['111111111111111111'].autoplay = true
+    })
+    const music = stubMusic()
+    const catalog = Array.from({ length: 8 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+      artist: 'Artist',
+      durationMs: 1_000,
+    }))
+    const { app } = appFor({
+      config,
+      music,
+      requestChannel: true,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    const message = {
+      guildId: '111111111111111111',
+      channelId: '222222222222222222',
+      author: { id: '333333333333333333', bot: false, username: 'ada' },
+      member: {
+        voice: { channel: { id: '444444444444444444', type: ChannelType.GuildVoice } },
+        permissions: { has: () => false },
+        roles: { cache: { has: () => false } },
+      },
+      content: 'calm song',
+      guild: { members: { me: { id: 'bot' } } },
+      channel: {
+        id: '222222222222222222',
+        type: ChannelType.GuildText,
+        send: async (body) => body,
+        permissionsFor: () => ({ has: () => false }),
+      },
+      delete: async () => {},
+    }
+    await app.handleMessage(message)
+    const named = music.calls.filter((call) => call[0] === 'play')
+    assert.equal(named.length, 1)
+    assert.equal(named[0][3].length, 1)
+    assert.equal(named[0][3][0].title, 'Track 1')
+
+    await app.handleMessage({
+      ...message,
+      content: 'https://soundcloud.com/artist/sets/night',
+    })
+    const set = music.calls.filter((call) => call[0] === 'play')
+    assert.equal(set.length, 2)
+    assert.equal(set[1][3].length, 1)
+    assert.equal(set[1][3][0].title, 'Track 1')
+  })
+
+  test('play, playtop, and playskip each queue one search hit or the first set track', async () => {
+    const catalog = Array.from({ length: 8 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+    }))
+    const music = stubMusic()
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.autoplay = false
+    })
+    const { app } = appFor({
+      config,
+      music,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    for (const commandName of ['play', 'playtop', 'playskip']) {
+      const command = mockInteraction({
+        commandName,
+        options: { query: 'calm song' },
+        botChannelId: null,
+      })
+      await app.handleInteraction(command.interaction)
+    }
+    const named = music.calls.filter((call) => call[0] === 'play')
+    assert.deepEqual(named.map((call) => call[3].map((track) => track.title)), [
+      ['Track 1'],
+      ['Track 1'],
+      ['Track 1'],
+    ])
+    const set = mockInteraction({
+      commandName: 'play',
+      options: { query: 'https://soundcloud.com/artist/sets/night' },
+      botChannelId: null,
+    })
+    await app.handleInteraction(set.interaction)
+    assert.deepEqual(music.calls.at(-1)[3].map((track) => track.title), ['Track 1'])
+  })
+
+  test('search lists up to 10 and the pick queues that one track', async () => {
+    const catalog = Array.from({ length: 12 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+      artist: 'Artist',
+    }))
+    const music = stubMusic()
+    const { app } = appFor({
+      music,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    const search = mockInteraction({
+      commandName: 'search',
+      options: { query: 'calm song' },
+      botChannelId: null,
+    })
+    await app.handleInteraction(search.interaction)
+    const menu = search.replies.at(-1).payload.components[0].toJSON().components[0]
+    assert.equal(menu.options.length, 10)
+    assert.equal(menu.options[0].label, 'Track 1')
+    const pick = mockInteraction({
+      kind: 'select',
+      customId: 'search:pick',
+      values: ['3'],
+      botChannelId: null,
+    })
+    await app.handleInteraction(pick.interaction)
+    assert.deepEqual(music.calls.at(-1)[3].map((track) => track.title), ['Track 4'])
+  })
+
+  test('playlist add keeps a set and one result for a name, and addtrack stays one', async () => {
+    const dir = tempDir()
+    const playlists = createPlaylistStore({ file: dir.path('playlists.json') })
+    const catalog = Array.from({ length: 6 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+    }))
+    const { app } = appFor({
+      playlists,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    try {
+      const created = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: 'create', name: 'Night' },
+      })
+      await app.handleInteraction(created.interaction)
+      const set = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: 'add', name: 'Night', query: 'https://soundcloud.com/artist/sets/night' },
+      })
+      await app.handleInteraction(set.interaction)
+      assert.equal(playlists.find('111111111111111111', 'Night').tracks.length, 6)
+      assert.match(set.replies.at(-1).payload.content, /Added 6 tracks/)
+
+      const singles = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: 'create', name: 'One' },
+      })
+      await app.handleInteraction(singles.interaction)
+      const name = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: 'add', name: 'One', query: 'calm song' },
+      })
+      await app.handleInteraction(name.interaction)
+      assert.equal(playlists.find('111111111111111111', 'One').tracks.length, 1)
+      const again = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: 'addtrack', name: 'One', query: 'https://soundcloud.com/artist/sets/night' },
+      })
+      await app.handleInteraction(again.interaction)
+      assert.equal(playlists.find('111111111111111111', 'One').tracks.length, 2)
+      assert.match(again.replies.at(-1).payload.content, /Added 1 track/)
+    } finally {
+      dir.remove()
+    }
   })
 })
