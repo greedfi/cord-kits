@@ -11,7 +11,7 @@ import { configuredSeconds, redact } from './env.js'
 import { fetchLyrics, lyricsMessage } from './lyrics.js'
 import { disablePanelButtons, isMissingMessage, nowPlayingPayload, SAFE_MENTIONS, searchMenu } from './nowplaying.js'
 import { formatQueue, parseClock, safeLabel } from './queue.js'
-import { isSoundCloudCollectionUrl, resolveTracks as defaultResolveTracks } from './resolve.js'
+import { resolveTracks as defaultResolveTracks } from './resolve.js'
 import { guildSettings, waitingLimit } from './settings.js'
 import { MAX_TRACKS_PER_PLAYLIST } from './playlists.js'
 import { isGuildMessageChannel } from './channels.js'
@@ -329,10 +329,11 @@ export function createApp(deps) {
     }
     if (sub === 'add' || sub === 'addtrack') {
       const query = interaction.options.getString('query', true)
-      const collection = sub === 'add' && isSoundCloudCollectionUrl(query)
       const tracks = await resolveTracks(
         { query },
-        collection ? { mode: 'play', limit: MAX_TRACKS_PER_PLAYLIST } : { mode: 'one' },
+        sub === 'add'
+          ? { mode: 'play', limit: MAX_TRACKS_PER_PLAYLIST }
+          : { mode: 'one' },
       )
       const result = store.addTracks({
         guildId: interaction.guildId,

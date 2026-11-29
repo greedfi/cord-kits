@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isSoundCloudCollectionUrl, resolveTracks } from '../src/resolve.js'
+import { resolveTracks } from '../src/resolve.js'
 
 function hits(count) {
   return Array.from({ length: count }, (_item, index) => ({
@@ -101,8 +101,6 @@ describe('resolveTracks', () => {
     )
     assert.equal(capped.length, 100)
     assert.equal(over.calls.page[0].maxTracks, 100)
-    assert.equal(isSoundCloudCollectionUrl('https://soundcloud.com/artist/song'), false)
-    assert.equal(isSoundCloudCollectionUrl('calm song'), false)
   })
 
   test('a song name is one track unless the mode is search, even when the lookup returns many', async () => {

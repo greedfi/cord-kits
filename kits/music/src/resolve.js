@@ -20,18 +20,6 @@ function positiveInt(value, fallback) {
   return number
 }
 
-export function isSoundCloudCollectionUrl(value) {
-  let url
-  try {
-    url = new URL(String(value ?? '').trim())
-  } catch {
-    return false
-  }
-  const host = url.hostname.toLowerCase().replace(/\.$/, '')
-  if (host !== 'soundcloud.com' && !host.endsWith('.soundcloud.com')) return false
-  return /\/(sets|albums|playlists)(\/|$)/i.test(url.pathname)
-}
-
 export async function resolveTracks(input, options = {}) {
   const source = input ?? {}
   const fetchImpl = options.fetchImpl ?? fetch

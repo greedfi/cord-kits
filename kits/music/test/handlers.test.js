@@ -1009,55 +1009,94 @@ describe('interaction routing', () => {
     assert.deepEqual(music.calls.at(-1)[3].map((track) => track.title), ['Track 4'])
   })
 
-  test('playlist add keeps a set and one result for a name, and addtrack stays one', async () => {
+  test('playlist add keeps a set, including a short link, and one result for a name or a single track', async () => {
     const dir = tempDir()
     const playlists = createPlaylistStore({ file: dir.path('playlists.json') })
-    const catalog = Array.from({ length: 6 }, (_item, index) => ({
-      kind: 'soundcloud',
-      title: `Track ${index + 1}`,
-      url: `https://soundcloud.com/artist/track-${index + 1}`,
-      soundcloudId: String(index + 1),
-    }))
+    const clientId = 'a'.repeat(32)
+    function rawTracks(prefix, count) {
+      return Array.from({ length: count }, (_item, index) => ({
+        id: index + 1,
+        title: `${prefix} ${index + 1}`,
+        permalink_url: `https://soundcloud.com/artist/${prefix.toLowerCase()}-${index + 1}`,
+        user: { username: 'Artist' },
+      }))
+    }
+    function jsonResponse(body) {
+      return {
+        ok: true,
+        status: 200,
+        async json() { return body },
+        async text() { return JSON.stringify(body) },
+      }
+    }
     const { app } = appFor({
       playlists,
       resolveTracks: (input, options) => resolveTracks(input, {
         ...options,
-        searchSoundCloud: async () => catalog,
-        resolveSoundCloud: async () => catalog,
+        clientId,
+        fetchImpl: async (url) => {
+          const href = String(url)
+          if (href.includes('/search/tracks')) {
+            return jsonResponse({ collection: rawTracks('Hit', 8) })
+          }
+          const page = new URL(href).searchParams.get('url') ?? ''
+          if (page.startsWith('https://on.soundcloud.com/set')) {
+            return jsonResponse({ kind: 'playlist', tracks: rawTracks('Set', 4) })
+          }
+          if (page.startsWith('https://on.soundcloud.com/one')) {
+            return jsonResponse({
+              kind: 'track',
+              id: 42,
+              title: 'Only',
+              permalink_url: 'https://soundcloud.com/artist/only',
+              user: { username: 'Artist' },
+            })
+          }
+          if (page.includes('/sets/')) {
+            return jsonResponse({ kind: 'playlist', tracks: rawTracks('Canon', 5) })
+          }
+          return jsonResponse({
+            kind: 'track',
+            id: 7,
+            title: 'Fallback',
+            permalink_url: 'https://soundcloud.com/artist/fallback',
+            user: { username: 'Artist' },
+          })
+        },
       }),
     })
+    async function run(name, sub, query) {
+      const command = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: sub, name, query },
+      })
+      await app.handleInteraction(command.interaction)
+      return command
+    }
     try {
-      const created = mockInteraction({
-        commandName: 'playlist',
-        options: { subcommand: 'create', name: 'Night' },
-      })
-      await app.handleInteraction(created.interaction)
-      const set = mockInteraction({
-        commandName: 'playlist',
-        options: { subcommand: 'add', name: 'Night', query: 'https://soundcloud.com/artist/sets/night' },
-      })
-      await app.handleInteraction(set.interaction)
-      assert.equal(playlists.find('111111111111111111', 'Night').tracks.length, 6)
-      assert.match(set.replies.at(-1).payload.content, /Added 6 tracks/)
+      await run('Night', 'create')
+      const shortSet = await run('Night', 'add', 'https://on.soundcloud.com/setshort')
+      assert.equal(playlists.find('111111111111111111', 'Night').tracks.length, 4)
+      assert.match(shortSet.replies.at(-1).payload.content, /Added 4 tracks/)
 
-      const singles = mockInteraction({
-        commandName: 'playlist',
-        options: { subcommand: 'create', name: 'One' },
-      })
-      await app.handleInteraction(singles.interaction)
-      const name = mockInteraction({
-        commandName: 'playlist',
-        options: { subcommand: 'add', name: 'One', query: 'calm song' },
-      })
-      await app.handleInteraction(name.interaction)
-      assert.equal(playlists.find('111111111111111111', 'One').tracks.length, 1)
-      const again = mockInteraction({
-        commandName: 'playlist',
-        options: { subcommand: 'addtrack', name: 'One', query: 'https://soundcloud.com/artist/sets/night' },
-      })
-      await app.handleInteraction(again.interaction)
-      assert.equal(playlists.find('111111111111111111', 'One').tracks.length, 2)
-      assert.match(again.replies.at(-1).payload.content, /Added 1 track/)
+      await run('Single', 'create')
+      const shortTrack = await run('Single', 'add', 'https://on.soundcloud.com/oneshort')
+      assert.equal(playlists.find('111111111111111111', 'Single').tracks.length, 1)
+      assert.equal(playlists.find('111111111111111111', 'Single').tracks[0].title, 'Only')
+      assert.match(shortTrack.replies.at(-1).payload.content, /Added 1 track/)
+
+      await run('Words', 'create')
+      await run('Words', 'add', 'calm song')
+      assert.equal(playlists.find('111111111111111111', 'Words').tracks.length, 1)
+
+      await run('Canon', 'create')
+      const canonical = await run('Canon', 'add', 'https://soundcloud.com/artist/sets/night')
+      assert.equal(playlists.find('111111111111111111', 'Canon').tracks.length, 5)
+      assert.match(canonical.replies.at(-1).payload.content, /Added 5 tracks/)
+
+      const oneMore = await run('Words', 'addtrack', 'https://soundcloud.com/artist/sets/night')
+      assert.equal(playlists.find('111111111111111111', 'Words').tracks.length, 2)
+      assert.match(oneMore.replies.at(-1).payload.content, /Added 1 track/)
     } finally {
       dir.remove()
     }
