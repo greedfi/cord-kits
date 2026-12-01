@@ -9,7 +9,7 @@ import {
   loadSchema,
   parseConfigText,
 } from '../src/config.js'
-import { defaultGuildSettings, setRaidEnabled } from '../src/settings.js'
+import { FILTER_KEYS, defaultGuildSettings, setRaidEnabled } from '../src/settings.js'
 import { silentLogger, tempDir, waitFor } from './helpers.js'
 
 const schemaPath = fileURLToPath(new URL('../config.schema.json', import.meta.url))
@@ -41,6 +41,24 @@ describe('moderator config', () => {
     assert.equal(parseConfigText(JSON.stringify(toggled), validate).ok, true)
     const created = setRaidEnabled({ guilds: {} }, '444444444444444444', true)
     assert.equal(parseConfigText(JSON.stringify(created), validate).ok, true)
+    const defaults = defaultGuildSettings()
+    assert.equal(defaults.dmOnAction, true)
+    assert.equal(defaults.joinGuard.enabled, false)
+    assert.equal(Object.hasOwn(defaults, 'warnThreshold'), false)
+    for (const key of Object.values(FILTER_KEYS)) {
+      assert.equal(defaults[key].enabled, false, key)
+      assert.deepEqual(defaults[key].actions, ['delete'])
+    }
+  })
+
+  test('rejects kick or ban filter actions and a warn threshold', () => {
+    const validate = createValidator(loadSchema(schemaPath))
+    const kick = structuredClone(example)
+    kick.guilds[guildId].wordFilter.actions = ['kick']
+    assert.equal(parseConfigText(JSON.stringify(kick), validate).ok, false)
+    const threshold = structuredClone(example)
+    threshold.guilds[guildId].warnThreshold = { count: 3, action: 'kick' }
+    assert.equal(parseConfigText(JSON.stringify(threshold), validate).ok, false)
   })
 
   test('rejects a role hold without roleId, a bad domain, and extra fields', () => {

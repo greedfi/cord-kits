@@ -21,10 +21,47 @@
       "type": "string",
       "pattern": "^[0-9]{17,20}$"
     },
+    "actions": {
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "maxItems": 3,
+      "items": { "enum": ["delete", "warn", "timeout"] }
+    },
+    "timeoutMinutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 40320
+    },
+    "exemptRoles": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 20,
+      "items": { "$ref": "#/definitions/snowflake" }
+    },
+    "exemptChannels": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 50,
+      "items": { "$ref": "#/definitions/snowflake" }
+    },
     "guild": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["modLogChannelId", "wordFilter", "linkFilter", "raidMode"],
+      "required": [
+        "modLogChannelId",
+        "dmOnAction",
+        "exemptRoleIds",
+        "exemptChannelIds",
+        "wordFilter",
+        "linkFilter",
+        "inviteFilter",
+        "spamFilter",
+        "mentionFilter",
+        "capsFilter",
+        "joinGuard",
+        "raidMode"
+      ],
       "properties": {
         "modLogChannelId": {
           "oneOf": [
@@ -32,10 +69,13 @@
             { "type": "null" }
           ]
         },
+        "dmOnAction": { "type": "boolean" },
+        "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+        "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" },
         "wordFilter": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "match", "words"],
+          "required": ["enabled", "match", "words", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
           "properties": {
             "enabled": { "type": "boolean" },
             "match": { "enum": ["word", "contains"] },
@@ -43,13 +83,17 @@
               "type": "array",
               "maxItems": 500,
               "items": { "type": "string", "minLength": 1, "maxLength": 80 }
-            }
+            },
+            "actions": { "$ref": "#/definitions/actions" },
+            "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
+            "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+            "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" }
           }
         },
         "linkFilter": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["enabled", "mode", "domains", "allowSubdomains"],
+          "required": ["enabled", "mode", "domains", "allowSubdomains", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
           "properties": {
             "enabled": { "type": "boolean" },
             "mode": { "enum": ["off", "allowlist", "blocklist"] },
@@ -61,7 +105,75 @@
                 "type": "string",
                 "pattern": "^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$"
               }
-            }
+            },
+            "actions": { "$ref": "#/definitions/actions" },
+            "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
+            "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+            "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" }
+          }
+        },
+        "inviteFilter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "actions": { "$ref": "#/definitions/actions" },
+            "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
+            "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+            "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" }
+          }
+        },
+        "spamFilter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "threshold", "windowSeconds", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "threshold": { "type": "integer", "minimum": 2, "maximum": 20 },
+            "windowSeconds": { "type": "integer", "minimum": 1, "maximum": 120 },
+            "actions": { "$ref": "#/definitions/actions" },
+            "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
+            "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+            "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" }
+          }
+        },
+        "mentionFilter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "maxMentions", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "maxMentions": { "type": "integer", "minimum": 1, "maximum": 50 },
+            "actions": { "$ref": "#/definitions/actions" },
+            "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
+            "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+            "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" }
+          }
+        },
+        "capsFilter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "percent", "minLength", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "percent": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "minLength": { "type": "integer", "minimum": 1, "maximum": 2000 },
+            "actions": { "$ref": "#/definitions/actions" },
+            "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
+            "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },
+            "exemptChannelIds": { "$ref": "#/definitions/exemptChannels" }
+          }
+        },
+        "joinGuard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "joins", "windowSeconds", "action"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "joins": { "type": "integer", "minimum": 2, "maximum": 100 },
+            "windowSeconds": { "type": "integer", "minimum": 1, "maximum": 600 },
+            "action": { "const": "raid_mode" }
           }
         },
         "raidMode": {

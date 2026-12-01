@@ -2,16 +2,66 @@
   "guilds": {
     "111111111111111111": {
       "modLogChannelId": "222222222222222222",
+      "dmOnAction": true,
+      "exemptRoleIds": [],
+      "exemptChannelIds": [],
       "wordFilter": {
         "enabled": false,
         "match": "word",
-        "words": ["placeholder"]
+        "words": ["placeholder"],
+        "actions": ["delete"],
+        "timeoutMinutes": 10,
+        "exemptRoleIds": [],
+        "exemptChannelIds": []
       },
       "linkFilter": {
         "enabled": false,
         "mode": "blocklist",
         "domains": ["example.com"],
-        "allowSubdomains": true
+        "allowSubdomains": true,
+        "actions": ["delete"],
+        "timeoutMinutes": 10,
+        "exemptRoleIds": [],
+        "exemptChannelIds": []
+      },
+      "inviteFilter": {
+        "enabled": false,
+        "actions": ["delete"],
+        "timeoutMinutes": 10,
+        "exemptRoleIds": [],
+        "exemptChannelIds": []
+      },
+      "spamFilter": {
+        "enabled": false,
+        "threshold": 5,
+        "windowSeconds": 5,
+        "actions": ["delete"],
+        "timeoutMinutes": 10,
+        "exemptRoleIds": [],
+        "exemptChannelIds": []
+      },
+      "mentionFilter": {
+        "enabled": false,
+        "maxMentions": 5,
+        "actions": ["delete"],
+        "timeoutMinutes": 10,
+        "exemptRoleIds": [],
+        "exemptChannelIds": []
+      },
+      "capsFilter": {
+        "enabled": false,
+        "percent": 70,
+        "minLength": 8,
+        "actions": ["delete"],
+        "timeoutMinutes": 10,
+        "exemptRoleIds": [],
+        "exemptChannelIds": []
+      },
+      "joinGuard": {
+        "enabled": false,
+        "joins": 10,
+        "windowSeconds": 30,
+        "action": "raid_mode"
       },
       "raidMode": {
         "enabled": false,

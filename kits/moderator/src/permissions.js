@@ -6,6 +6,7 @@ export const BOT_PERMISSION_NAMES = [
   'ManageChannels',
   'ViewChannel',
   'SendMessages',
+  'EmbedLinks',
   'ManageMessages',
   'ReadMessageHistory',
   'ManageRoles',

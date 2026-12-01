@@ -1,6 +1,6 @@
 # cord-kits
 
-Tested discord.js v14 starter kits for .cord. Each kit lives in its own folder and ships with unit tests. The music kit requires Node.js 22.12 or newer because `@discordjs/voice` 0.19.2 declares that engine. The moderator kit targets Node.js 20 or newer. CI runs both on Node.js 22. The music kit plays SoundCloud, direct audio, internet radio, and attachments. It rejects YouTube and does not depend on ytdl, play-dl, or yt-dlp. The moderator kit filters words and links, runs warn / timeout / kick / ban / purge, writes a mod log, and can put a server into raid mode.
+Tested discord.js v14 starter kits for .cord. Each kit lives in its own folder and ships with unit tests. The music kit requires Node.js 22.12 or newer because `@discordjs/voice` 0.19.2 declares that engine. The moderator kit targets Node.js 20 or newer. CI runs both on Node.js 22. The music kit plays SoundCloud, direct audio, internet radio, and attachments. It rejects YouTube and does not depend on ytdl, play-dl, or yt-dlp. The moderator kit is a starting point: cases and a mod log, warn / timeout / kick / ban with DMs, purge, lock, slowmode, auto-mod rules, and raid mode.
 
 | Kit | Path |
 | --- | --- |
@@ -25,15 +25,15 @@ https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applicati
 
 Intents: `Guilds`, `GuildMessages`, `MessageContent`, `GuildMembers`. Enable **Message Content** and **Server Members** in the Developer Portal. Both are privileged.
 
-Permissions: Kick Members, Ban Members, Manage Channels, View Channel, Send Messages, Manage Messages, Read Message History, Manage Roles, Moderate Members.
+Permissions: Kick Members, Ban Members, Manage Channels, View Channel, Send Messages, Embed Links, Manage Messages, Read Message History, Manage Roles, Moderate Members.
 
-Permission integer: **1099780140054**
+Permission integer: **1099780156438**
 
 ```
-https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applications.commands&permissions=1099780140054
+https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applications.commands&permissions=1099780156438
 ```
 
-Manage Channels is there so raid mode can set slowmode. Manage Roles is there so raid mode can assign a join-hold role. Moderate Members covers timeouts, including the join hold.
+Embed Links is for the mod log. Manage Channels covers lock, slowmode, and raid slowmode. Manage Roles is there so raid mode can assign a join-hold role. Moderate Members covers timeouts, including the join hold. `/settings` defaults to Manage Guild for the user. Manage Guild is not on the bot invite.
 
 ## Setup
 
