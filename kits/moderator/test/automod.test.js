@@ -121,6 +121,10 @@ describe('auto-mod rules', () => {
     assert.equal(idle.size(), 1)
     idle.hit(person('active'), rule, 5000)
     assert.equal(idle.size(), 1)
+    const disabled = createSpamTracker()
+    disabled.hit(person('idle'), rule, 0)
+    assert.equal(disabled.hit(person('idle'), { ...rule, enabled: false }, 5000), null)
+    assert.equal(disabled.size(), 0)
   })
 
   test('exemptions, edits, and combined actions', () => {
@@ -296,6 +300,57 @@ describe('auto-mod rules', () => {
         },
       }, { automod: createAutomod(), cases, config })
       assert.equal(missing, null)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('a partial new message is fetched before auto-mod', async () => {
+    const dir = tempDir()
+    try {
+      const cases = createCaseStore({ filePath: dir.path('cases.json') })
+      const settings = enable(defaultGuildSettings(), 'word', { words: ['spam'], actions: ['delete'] })
+      const deleted = []
+      const full = {
+        content: 'spam',
+        guild: {
+          id: guildId,
+          name: 'Server',
+          ownerId: 'owner',
+          members: { me: { id: 'bot', roles: { highest: { position: 10 } } } },
+          channels: { cache: new Map() },
+        },
+        author: { id: 'user', bot: false, tag: 'User#0001' },
+        member: { id: 'user', roles: { cache: new Map(), highest: { position: 1 } } },
+        channelId: '333333333333333333',
+        deletable: true,
+        delete: async () => deleted.push('delete'),
+      }
+      const outcome = await handleAutoMod({
+        partial: true,
+        content: null,
+        author: null,
+        fetch: async () => full,
+      }, {
+        automod: createAutomod(),
+        cases,
+        config: { get: () => ({ guilds: { [guildId]: settings } }) },
+      })
+      assert.deepEqual(deleted, ['delete'])
+      assert.equal(outcome.entry.type, 'automod')
+      const gone = await handleAutoMod({
+        partial: true,
+        fetch: async () => {
+          const error = new Error('Unknown Message')
+          error.code = 10008
+          throw error
+        },
+      }, {
+        automod: createAutomod(),
+        cases,
+        config: { get: () => ({ guilds: { [guildId]: settings } }) },
+      })
+      assert.equal(gone, null)
     } finally {
       dir.remove()
     }

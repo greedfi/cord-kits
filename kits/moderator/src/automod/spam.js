@@ -16,7 +16,10 @@ export function createSpamTracker() {
       return buckets.size
     },
     hit(message, ruleConfig, now = Date.now()) {
-      if (!ruleConfig?.enabled) return null
+      if (!ruleConfig?.enabled) {
+        sweep(now)
+        return null
+      }
       const guildId = message.guildId ?? message.guild?.id
       const channelId = message.channelId ?? message.channel?.id
       const userId = message.author?.id

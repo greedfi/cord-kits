@@ -63,6 +63,7 @@ describe('lock snapshots', () => {
       assert.equal(store.get('g', 'c'), null)
       const renamed = readdirSync(dir.dir).filter((name) => name.includes('.corrupt-'))
       assert.equal(renamed.length, 1)
+      assert.match(renamed[0], new RegExp(`\\.corrupt-\\d+-${process.pid}$`))
       assert.equal(readFileSync(dir.path(renamed[0]), 'utf8'), '{')
       store.save('g', 'c', { existed: false, allow: '0', deny: '0' })
       const saved = JSON.parse(readFileSync(filePath, 'utf8'))

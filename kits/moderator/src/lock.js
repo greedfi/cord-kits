@@ -53,7 +53,7 @@ function cleanSnapshot(entry) {
 }
 
 function quarantineLockFile(filePath, fsImpl, reason) {
-  const dest = `${filePath}.corrupt-${Date.now()}`
+  const dest = `${filePath}.corrupt-${Date.now()}-${process.pid}`
   try {
     fsImpl.renameSync(filePath, dest)
     console.error(`Lock snapshots ${filePath} are corrupt (${reason}). Renamed to ${dest} and starting with no locks.`)

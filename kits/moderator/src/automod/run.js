@@ -6,6 +6,19 @@ import { exemptRolesConfigured } from './index.js'
 
 const UNKNOWN_MESSAGE = new Set([10008, 10003])
 
+async function loadFullMessage(message) {
+  if (!message) return null
+  if (!(message.partial || message.content == null || !message.author)) return message
+  if (typeof message.fetch !== 'function') return null
+  try {
+    return await message.fetch()
+  } catch (error) {
+    if (UNKNOWN_MESSAGE.has(error?.code)) return null
+    console.error(`Could not load a message: ${error.message}`)
+    return null
+  }
+}
+
 async function loadMember(message) {
   if (message.member) return message.member
   if (typeof message.guild?.members?.fetch !== 'function') return null
@@ -13,18 +26,7 @@ async function loadMember(message) {
 }
 
 export async function handleMessageUpdate(before, after, ctx) {
-  if (!after) return null
-  let message = after
-  if (message.partial || message.content == null || !message.author) {
-    if (typeof message.fetch !== 'function') return null
-    try {
-      message = await message.fetch()
-    } catch (error) {
-      if (UNKNOWN_MESSAGE.has(error?.code)) return null
-      console.error(`Could not load an edited message: ${error.message}`)
-      return null
-    }
-  }
+  const message = await loadFullMessage(after)
   if (!message?.guild || !message.author || message.author.bot || message.system) return null
   if (
     typeof before?.content === 'string'
@@ -36,12 +38,13 @@ export async function handleMessageUpdate(before, after, ctx) {
   return handleAutoMod(message, { ...ctx, edited: true })
 }
 
-export async function handleAutoMod(message, {
+export async function handleAutoMod(incoming, {
   automod,
   cases,
   config,
   edited = false,
 }) {
+  const message = await loadFullMessage(incoming)
   if (!message?.guild || !message.author || message.author.bot || message.system) return null
   if (!message.content) return null
   const settings = config.get().guilds?.[message.guild.id]

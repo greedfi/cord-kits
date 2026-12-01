@@ -114,7 +114,7 @@ Edit `actions` in `config.json`. `/settings filter` only turns a rule on or off 
 
 `/raid on` writes `raidMode.enabled` and applies slowmode on `channelIds`, the same as before. Snapshots live in `data/raid-snapshots.json`. Turning raid mode off restores those slowmodes. Set `channelIds` and `joinHold` before the join guard is useful. `/slowmode` sets native slowmode on one channel and does not turn raid mode on. While raid mode is on for a channel, turning raid mode off still restores the pre-raid slowmode.
 
-`/lock` denies `@everyone` Send Messages, Add Reactions, and thread create / send on a text channel. The previous overwrite is stored in `data/lock-snapshots.json` and restored by `/unlock` or re-applied on startup. Lock never uses Administrator. A corrupt lock snapshot is renamed to `lock-snapshots.json.corrupt-<time>` and the bot starts with no locks rather than overwriting the bad file.
+`/lock` denies `@everyone` Send Messages, Add Reactions, and thread create / send on a text channel. The previous overwrite is stored in `data/lock-snapshots.json` and restored by `/unlock` or re-applied on startup. Lock never uses Administrator. A corrupt lock snapshot is renamed to `lock-snapshots.json.corrupt-<time>-<pid>` and the bot starts with no locks rather than overwriting the bad file.
 
 `joinGuard` defaults to off. When it is on, N joins inside the window (default 10 joins in 30 seconds) turns raid mode on the same way `/raid on` does and writes a case. The counter is in memory. Joins during downtime are not replayed. `/raid off` still turns raid mode off.
 
