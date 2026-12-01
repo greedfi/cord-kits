@@ -13,11 +13,11 @@ describe('music commands', () => {
       [...CONTROL_COMMANDS, ...CONFIG_COMMANDS, ...OPEN_COMMANDS].sort(),
     )
     const dj = commands.find((command) => command.name === 'setdjonly')
-    assert.deepEqual(
-      dj.options[0].choices.map((choice) => choice.value),
-      CONTROL_COMMANDS,
-    )
-    assert.ok(dj.options[0].choices.length <= 25)
+    assert.equal(dj.options[0].name, 'command')
+    assert.equal(dj.options[0].required, true)
+    assert.equal(dj.options[0].max_length, 32)
+    assert.equal(dj.options[0].choices, undefined)
+    assert.ok(CONTROL_COMMANDS.length > 25)
     for (const command of commands) {
       assert.equal(command.dm_permission, false, command.name)
       assert.ok(command.description.length > 0 && command.description.length <= 100, command.name)
@@ -33,13 +33,18 @@ describe('music commands', () => {
     }
     const play = commands.find((command) => command.name === 'play')
     assert.equal(BigInt(play.default_member_permissions), PermissionFlagsBits.Connect)
-    assert.deepEqual(play.options.map((option) => option.name), ['query'])
+    assert.deepEqual(play.options.map((option) => option.name), ['query', 'allow_duplicate'])
     assert.equal(play.options[0].required, true)
+    assert.equal(play.options[1].required, false)
     for (const name of ['playskip', 'playtop']) {
       const command = commands.find((entry) => entry.name === name)
-      assert.deepEqual(command.options.map((option) => option.name), ['query'])
+      assert.deepEqual(command.options.map((option) => option.name), ['query', 'allow_duplicate'])
       assert.equal(command.options[0].required, true)
+      assert.equal(command.options[1].required, false)
     }
+    const autoplay = commands.find((command) => command.name === 'autoplay')
+    assert.equal(autoplay.options[0].name, 'enabled')
+    assert.equal(autoplay.options[0].required, false)
     const playfile = commands.find((command) => command.name === 'playfile')
     assert.deepEqual(playfile.options.map((option) => option.name), ['file'])
     assert.equal(playfile.options[0].required, true)

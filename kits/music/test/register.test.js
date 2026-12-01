@@ -166,7 +166,11 @@ describe('command registration', () => {
     assert.equal(result.updated, true)
     assert.equal(puts(rest, route).length, 1)
     const stored = await rest.get(route)
-    assert.deepEqual(stored.find((command) => command.name === 'play').options.map((option) => option.name), ['query'])
+    assert.deepEqual(
+      stored.find((command) => command.name === 'play').options.map((option) => option.name),
+      ['query', 'allow_duplicate'],
+    )
+    assert.equal(stored.some((command) => command.name === 'autoplay'), true)
   })
 
   test('the active scope clears commands on the other scope', async () => {

@@ -70,6 +70,10 @@ function fakeVoice(voiceStatus) {
           connection.state.status = VoiceConnectionStatus.Disconnected
           handlers.stateChange?.({}, { status: VoiceConnectionStatus.Disconnected })
         },
+        emitDestroy() {
+          connection.state.status = VoiceConnectionStatus.Destroyed
+          handlers.stateChange?.({}, { status: VoiceConnectionStatus.Destroyed })
+        },
       }
       if (voiceStatus) connection.state.status = voiceStatus
       connections.push(connection)
@@ -158,6 +162,10 @@ function harness(config, extra = {}) {
     setVoiceStatus: extra.setVoiceStatus,
     fetchChannel: extra.fetchChannel,
     stateStore: extra.stateStore,
+    onSessionEnd: extra.onSessionEnd,
+    onPlaybackChange: extra.onPlaybackChange,
+    onTrackChange: extra.onTrackChange,
+    env: extra.env,
   })
   return { music, voice, spawns, timers, setClock(value) { clock = value } }
 }
@@ -635,6 +643,264 @@ describe('player', () => {
     } finally {
       console.error = original
     }
+  })
+
+  test('leave, idle, and an external disconnect clear the queue; stop stays the same', async () => {
+    const events = { ended: 0, changed: 0 }
+    const { music, voice } = harness(playingConfig(), {
+      onSessionEnd: () => { events.ended += 1 },
+      onPlaybackChange: () => { events.changed += 1 },
+    })
+    const channel = voiceChannel(guild, '444444444444444444')
+    await music.play(guild, channel, [track('A'), track('B')])
+    const left = await music.leave(guild)
+    assert.equal(left.ok, true)
+    assert.equal(music.snapshot(guild).current, null)
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+    assert.equal(music.snapshot(guild).connected, false)
+    assert.equal(events.ended, 1)
+    assert.equal(events.changed, 0)
+    const fresh = await music.play(guild, channel, [track('C')])
+    assert.equal(fresh.ok, true)
+    assert.equal(music.snapshot(guild).current.title, 'C')
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+
+    voice.players[0].emitIdle()
+    await new Promise((resolve) => setImmediate(resolve))
+    await music.settled(guild)
+    assert.equal(music.snapshot(guild).current, null)
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+    assert.equal(music.snapshot(guild).connected, false)
+    assert.equal(events.ended, 2)
+    const afterIdle = await music.play(guild, channel, [track('D'), track('E')])
+    assert.equal(afterIdle.ok, true)
+    assert.equal(music.snapshot(guild).current.title, 'D')
+
+    voice.connections.at(-1).emitDestroy()
+    await music.settled(guild)
+    assert.equal(music.snapshot(guild).current, null)
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+    assert.equal(events.ended > 2, true)
+    const afterKick = await music.play(guild, channel, [track('F')])
+    assert.equal(afterKick.ok, true)
+    assert.equal(music.snapshot(guild).current.title, 'F')
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+
+    await music.play(guild, channel, [track('G')])
+    const stopped = await music.stop(guild)
+    assert.equal(stopped.message, 'Stopped playback and cleared the queue.')
+    assert.equal(music.snapshot(guild).current, null)
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+    assert.equal(events.changed, 1)
+    const afterStop = await music.play(guild, channel, [track('H')])
+    assert.equal(afterStop.ok, true)
+    assert.equal(music.snapshot(guild).current.title, 'H')
+  })
+
+  test('24/7 keeps the queue across rejoin and clears it when 24/7 is turned off while disconnected', async () => {
+    const dir = tempDir()
+    try {
+      const { createStateStore } = await import('../src/sessions.js')
+      const store = createStateStore(dir.path('state.json'))
+      const ended = []
+      const { music, voice, timers } = harness(playingConfig({ stayConnected: true }), {
+        stateStore: store,
+        fetchChannel: async (_guildId, channelId) => voiceChannel(guild, channelId),
+        onSessionEnd: () => { ended.push('end') },
+      })
+      const channel = voiceChannel(guild, '444444444444444444')
+      await music.play(guild, channel, [track('A'), track('B')])
+      voice.connections[0].emitDisconnect()
+      assert.equal(music.snapshot(guild).current.title, 'A')
+      assert.equal(music.snapshot(guild).tracks[0].title, 'B')
+      assert.equal(ended.length, 0)
+      await timers.at(-1).fn()
+      assert.equal(music.snapshot(guild).current.title, 'A')
+      assert.equal(music.snapshot(guild).tracks[0].title, 'B')
+
+      voice.connections[0].emitDisconnect()
+      await music.noteStay(guild, false)
+      assert.equal(music.snapshot(guild).current, null)
+      assert.deepEqual(music.snapshot(guild).tracks, [])
+      assert.equal(ended.length, 1)
+      assert.equal(timers.at(-1).cancelled, true)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('an unrecoverable disconnect clears the queue and a destroyed 24/7 connection keeps it', async () => {
+    const dropped = harness(playingConfig())
+    const channel = voiceChannel(guild, '444444444444444444')
+    await dropped.music.play(guild, channel, [track('A'), track('B')])
+    dropped.voice.connections[0].emitDisconnect()
+    await new Promise((resolve) => setImmediate(resolve))
+    await dropped.music.settled(guild)
+    assert.equal(dropped.music.snapshot(guild).current, null)
+    assert.deepEqual(dropped.music.snapshot(guild).tracks, [])
+
+    const dir = tempDir()
+    try {
+      const { createStateStore } = await import('../src/sessions.js')
+      const store = createStateStore(dir.path('state.json'))
+      const kept = harness(playingConfig({ stayConnected: true }), {
+        stateStore: store,
+        fetchChannel: async (_guildId, channelId) => voiceChannel(guild, channelId),
+      })
+      await kept.music.play(guild, channel, [track('A'), track('B')])
+      kept.voice.connections[0].emitDestroy()
+      assert.equal(kept.music.snapshot(guild).current.title, 'A')
+      assert.equal(kept.music.snapshot(guild).tracks[0].title, 'B')
+      await kept.timers.at(-1).fn()
+      await kept.music.settled(guild)
+      assert.equal(kept.music.snapshot(guild).current.title, 'A')
+      assert.equal(kept.music.snapshot(guild).tracks[0].title, 'B')
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('alone leave starts, cancels when someone joins, and never arms in 24/7', async () => {
+    const channel = voiceChannel(guild, '444444444444444444')
+    channel.members = [{ id: 'bot', user: { bot: true } }]
+    const { music, timers } = harness(playingConfig({ aloneTimeoutSeconds: 120 }))
+    await music.play(guild, channel, [track('A'), track('B')])
+    const armed = timers.at(-1)
+    assert.equal(armed.ms, 120_000)
+    channel.members.push({ id: 'human', user: { bot: false } })
+    await music.notePresence(guild)
+    assert.equal(armed.cancelled, true)
+    await armed.fn()
+    await music.settled(guild)
+    assert.equal(music.snapshot(guild).current.title, 'A')
+    assert.equal(music.snapshot(guild).connected, true)
+
+    channel.members = [{ id: 'bot', user: { bot: true } }]
+    await music.notePresence(guild)
+    const leaving = timers.at(-1)
+    assert.equal(leaving.cancelled, false)
+    assert.equal(leaving.ms, 120_000)
+    channel.members[0].mute = true
+    music.notePresence(guild)
+    assert.equal(leaving.cancelled, false)
+    assert.equal(timers.at(-1), leaving)
+    await leaving.fn()
+    await music.settled(guild)
+    assert.equal(music.snapshot(guild).current, null)
+    assert.deepEqual(music.snapshot(guild).tracks, [])
+    assert.equal(music.snapshot(guild).connected, false)
+
+    const always = harness(playingConfig({ stayConnected: true, aloneTimeoutSeconds: 30 }))
+    const empty = voiceChannel(guild, '454444444444444444')
+    empty.members = [{ id: 'bot', user: { bot: true } }]
+    await always.music.join(guild, empty)
+    await always.music.notePresence(guild)
+    assert.equal(always.timers.length, 0)
+  })
+
+  test('a mute does not extend the alone deadline, and destroy cancels the timer', async () => {
+    const channel = voiceChannel(guild, '444444444444444444')
+    channel.members = [{ id: 'bot', user: { bot: true } }]
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const { music, timers } = harness(playingConfig({ aloneTimeoutSeconds: 120 }), {
+      resolveStream: async (item) => {
+        await gate
+        return item.url
+      },
+    })
+    const pending = music.play(guild, channel, [track('A'), track('B')])
+    await new Promise((resolve) => setImmediate(resolve))
+    const armed = timers.at(-1)
+    assert.equal(armed.ms, 120_000)
+    music.notePresence(guild)
+    assert.equal(armed.cancelled, false)
+    assert.equal(timers.at(-1), armed)
+    release()
+    await pending
+    await music.settled(guild)
+    assert.equal(armed.cancelled, false)
+    assert.equal(timers.filter((timer) => timer.ms === 120_000 && !timer.cancelled).length, 1)
+
+    music.destroy()
+    assert.equal(armed.cancelled, true)
+    await armed.fn()
+    assert.equal(music.snapshot(guild).connected, false)
+  })
+
+  test('stop and leave drop history so back cannot restore it', async () => {
+    const { music } = harness(playingConfig())
+    const channel = voiceChannel(guild, '444444444444444444')
+    await music.play(guild, channel, [track('A'), track('B')])
+    await music.skip(guild)
+    assert.equal(music.snapshot(guild).current.title, 'B')
+    assert.equal(music.snapshot(guild).history.length > 0, true)
+    await music.stop(guild)
+    assert.deepEqual(music.snapshot(guild).history, [])
+    assert.equal((await music.back(guild)).ok, false)
+
+    await music.play(guild, channel, [track('C'), track('D')])
+    await music.skip(guild)
+    await music.leave(guild)
+    assert.deepEqual(music.snapshot(guild).history, [])
+    assert.equal((await music.back(guild)).ok, false)
+  })
+
+  test('a duplicate is refused unless allow_duplicate is set', async () => {
+    const { music } = harness(playingConfig())
+    const channel = voiceChannel(guild, '444444444444444444')
+    const first = track('Same', {
+      kind: 'soundcloud',
+      soundcloudId: '55',
+      url: 'https://soundcloud.com/artist/same',
+    })
+    await music.play(guild, channel, [first, track('Other')])
+    const blocked = await music.play(guild, channel, [first])
+    assert.equal(blocked.ok, false)
+    assert.equal(blocked.duplicate, true)
+    assert.match(blocked.message, /Already in the queue/)
+    assert.equal(music.snapshot(guild).tracks.length, 1)
+    const allowed = await music.play(guild, channel, [first], 'end', { allowDuplicate: true })
+    assert.equal(allowed.ok, true)
+    assert.equal(music.snapshot(guild).tracks.length, 2)
+    const direct = await music.play(guild, channel, [
+      track('File', { url: 'https://cdn.example.com/file.mp3?utm_source=share&si=abc' }),
+    ])
+    assert.equal(direct.ok, true)
+    const again = await music.play(guild, channel, [
+      track('File', { url: 'https://cdn.example.com/file.mp3/' }),
+    ])
+    assert.equal(again.ok, false)
+  })
+
+  test('autoplay stays off unless enabled, and then skips a track already heard', async () => {
+    const quiet = []
+    const off = harness(playingConfig({ autoplay: false }), {
+      relatedTracks: async () => {
+        quiet.push('called')
+        return [track('Extra', { kind: 'soundcloud', soundcloudId: '9', url: 'https://soundcloud.com/a/extra' })]
+      },
+    })
+    await off.music.play(guild, voiceChannel(guild, '444444444444444444'), [
+      track('Only', { kind: 'soundcloud', soundcloudId: '1', url: 'https://soundcloud.com/a/only' }),
+    ])
+    off.voice.players[0].emitIdle()
+    await new Promise((resolve) => setImmediate(resolve))
+    await off.music.settled(guild)
+    assert.deepEqual(quiet, [])
+    assert.equal(off.music.snapshot(guild).current, null)
+
+    const heard = track('Heard', { kind: 'soundcloud', artist: 'Ada', soundcloudId: '1', url: 'https://soundcloud.com/a/heard' })
+    const repeat = track('Heard again', { kind: 'soundcloud', artist: 'Ada', soundcloudId: '1', url: 'https://soundcloud.com/a/heard' })
+    const fresh = track('Fresh', { kind: 'soundcloud', artist: 'Bea', soundcloudId: '2', url: 'https://soundcloud.com/a/fresh' })
+    const on = harness(playingConfig({ autoplay: true }), {
+      relatedTracks: async () => [repeat, fresh],
+    })
+    await on.music.play(guild, voiceChannel(guild, '454444444444444444'), [heard])
+    on.voice.players[0].emitIdle()
+    await new Promise((resolve) => setImmediate(resolve))
+    await on.music.settled(guild)
+    assert.equal(on.music.snapshot(guild).current.title, 'Fresh')
   })
 })
 

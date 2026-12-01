@@ -2,8 +2,11 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ChannelType, MessageFlags, PermissionFlagsBits } from 'discord.js'
 import { createApp } from '../src/handlers.js'
+import { createPlaylistStore } from '../src/playlists.js'
 import { gatewayIntents } from '../src/permissions.js'
+import { resolveTracks } from '../src/resolve.js'
 import { attachClient } from '../src/runtime.js'
+import { tempDir } from './helpers.js'
 import { baseConfig, memoryConfig, mockInteraction, stubMusic } from './mock.js'
 
 function appFor(extra = {}) {
@@ -15,7 +18,7 @@ function appFor(extra = {}) {
     get() { return null },
     ids() { return [] },
   }
-  const progress = { async push() {}, mark() {}, stop() {} }
+  const progress = extra.progress ?? { async push() {}, mark() {}, stop() {} }
   const sent = []
   const app = createApp({
     config,
@@ -25,6 +28,11 @@ function appFor(extra = {}) {
     progress,
     requestChannel: extra.requestChannel ?? false,
     now: extra.now ?? (() => 5_000),
+    schedule: extra.schedule,
+    statusDeleteMs: extra.statusDeleteMs,
+    fetchImpl: extra.fetchImpl,
+    poster: extra.poster,
+    env: extra.env,
     resolveTracks: extra.resolveTracks ?? (async () => [{
       kind: 'direct',
       title: 'Song',
@@ -424,5 +432,673 @@ describe('interaction routing', () => {
     await app.handleInteraction(forum.interaction)
     assert.match(forum.replies.at(-1).payload.content, /not supported/)
     assert.equal(config.get().guilds['111111111111111111'].requestChannelId, channelId)
+  })
+
+  test('short confirmations delete themselves and errors stay', async () => {
+    const timers = []
+    const deleted = []
+    const message = {
+      id: '888888888888888888',
+      async delete() { deleted.push(this.id) },
+    }
+    const music = stubMusic()
+    music.pause = async () => ({ ok: true, message: 'Paused.' })
+    const poster = { request() {} }
+    const { app } = appFor({
+      music,
+      poster,
+      statusDeleteMs: 10_000,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+    })
+    const channel = { id: '222222222222222222', send: async (body) => body }
+    const paused = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    paused.interaction.channel = channel
+    paused.interaction.fetchReply = async () => message
+    await app.handleInteraction(paused.interaction)
+    assert.match(paused.replies.at(-1).payload.content, /Paused/)
+    assert.equal(timers.length, 1)
+    assert.equal(timers[0].ms, 10_000)
+    app.stop()
+    assert.equal(timers[0].cancelled, true)
+
+    const live = appFor({
+      music,
+      poster,
+      statusDeleteMs: 10_000,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+    })
+    const deleting = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    deleting.interaction.channel = channel
+    deleting.interaction.fetchReply = async () => message
+    await live.app.handleInteraction(deleting.interaction)
+    await timers.at(-1).fn()
+    assert.deepEqual(deleted, ['888888888888888888'])
+
+    const gone = {
+      id: '888888888888888889',
+      async delete() { throw Object.assign(new Error('unknown'), { code: 10008 }) },
+    }
+    const again = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    again.interaction.channel = channel
+    again.interaction.fetchReply = async () => gone
+    await live.app.handleInteraction(again.interaction)
+    await timers.at(-1).fn()
+
+    music.pause = async () => ({ ok: false, message: 'Playback is already paused.' })
+    const before = timers.length
+    const failed = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    failed.interaction.channel = channel
+    await app.handleInteraction(failed.interaction)
+    assert.match(failed.replies.at(-1).payload.content, /already paused/)
+    assert.equal(timers.length, before)
+
+    const kept = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    music.pause = async () => ({ ok: true, message: 'Paused.' })
+    const quiet = appFor({
+      music,
+      poster,
+      statusDeleteMs: 0,
+      schedule() { throw new Error('disabled deletes should not schedule') },
+    })
+    kept.interaction.channel = channel
+    kept.interaction.fetchReply = async () => message
+    await quiet.app.handleInteraction(kept.interaction)
+    assert.match(kept.replies.at(-1).payload.content, /Paused/)
+  })
+
+  test('duplicates are blocked unless allow_duplicate is set, and a request warns', async () => {
+    const music = stubMusic()
+    const { app } = appFor({ music })
+    const blocked = mockInteraction({
+      commandName: 'play',
+      options: { query: 'song' },
+      botChannelId: null,
+    })
+    music.play = async (...args) => {
+      music.calls.push(['play', ...args])
+      return { ok: false, duplicate: true, message: 'Already in the queue: **Song**.' }
+    }
+    await app.handleInteraction(blocked.interaction)
+    assert.equal(music.calls.at(-1)[5].allowDuplicate, false)
+    assert.match(blocked.replies.at(-1).payload.content, /Already in the queue/)
+
+    const allowed = mockInteraction({
+      commandName: 'playskip',
+      options: { query: 'song', allow_duplicate: true },
+      botChannelId: null,
+    })
+    music.play = async (...args) => {
+      music.calls.push(['play', ...args])
+      return { ok: true, message: 'Playing **Song**.' }
+    }
+    await app.handleInteraction(allowed.interaction)
+    assert.equal(music.calls.at(-1)[5].allowDuplicate, true)
+
+    const notices = []
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.guilds['111111111111111111'].requestChannelId = '222222222222222222'
+    })
+    const request = appFor({ config, music, requestChannel: true })
+    music.play = async () => ({ ok: false, duplicate: true, message: 'Already in the queue: **Song**.' })
+    await request.app.handleMessage({
+      guildId: '111111111111111111',
+      channelId: '222222222222222222',
+      author: { id: '333333333333333333', bot: false, username: 'ada' },
+      member: {
+        voice: { channel: { id: '444444444444444444', type: ChannelType.GuildVoice, permissionsFor: () => ({ has: () => true }) } },
+        permissions: { has: () => false },
+        roles: { cache: { has: () => false } },
+      },
+      content: 'song',
+      guild: { members: { me: { id: 'bot' } } },
+      channel: {
+        id: '222222222222222222',
+        type: ChannelType.GuildText,
+        send: async (body) => {
+          notices.push(body)
+          return body
+        },
+        permissionsFor: () => ({ has: () => false }),
+      },
+      delete: async () => {},
+    })
+    assert.match(notices.at(-1).content, /Already in the queue/)
+  })
+
+  test('lyrics are ephemeral and a missing panel click does not throw', async () => {
+    let requested = ''
+    const { app } = appFor({
+      fetchImpl: async (url) => {
+        requested = String(url)
+        return { ok: true, async json() { return [{ plainLyrics: 'hello', trackName: 'Song', artistName: 'ada' }] } }
+      },
+    })
+    const button = mockInteraction({
+      kind: 'button',
+      customId: 'np:lyrics',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(button.interaction)
+    assert.match(requested, /lrclib\.net/)
+    assert.equal(button.interaction.deferred, true)
+    assert.equal(button.replies.some((entry) => entry.type === 'deferUpdate'), false)
+    assert.match(JSON.stringify(button.replies), /hello/)
+
+    const stale = mockInteraction({
+      kind: 'button',
+      customId: 'np:skip',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    stale.interaction.deferUpdate = async () => {
+      throw Object.assign(new Error('unknown'), { code: 10008 })
+    }
+    await app.handleInteraction(stale.interaction)
+    assert.match(stale.replies.at(-1).payload.content, /gone/)
+  })
+
+  test('autoplay toggles from the command and the button, and the DJ role still applies', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    const state = {
+      current: { title: 'Song', url: 'https://cdn.example.com/a.mp3', durationMs: 1000 },
+      tracks: [],
+      history: [],
+      volume: 40,
+      loop: 'off',
+      filter: 'off',
+      paused: false,
+      connected: true,
+      autoplay: false,
+    }
+    const music = stubMusic()
+    music.snapshot = () => ({ ...state, autoplay: Boolean(config.get().guilds['111111111111111111'].autoplay) })
+    const { app } = appFor({ config, music })
+    const command = mockInteraction({
+      commandName: 'autoplay',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect],
+    })
+    await app.handleInteraction(command.interaction)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, true)
+    assert.match(command.replies.at(-1).payload.content, /Autoplay is on/)
+
+    config.update((draft) => {
+      draft.guilds['111111111111111111'].djOnly = ['autoplay']
+    })
+    const denied = mockInteraction({
+      kind: 'button',
+      customId: 'np:autoplay',
+      botChannelId: '444444444444444444',
+    })
+    await app.handleInteraction(denied.interaction)
+    assert.match(denied.replies[0].payload.content, /DJ role/)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, true)
+
+    const allowed = mockInteraction({
+      kind: 'button',
+      customId: 'np:autoplay',
+      botChannelId: '444444444444444444',
+      roles: ['555555555555555555'],
+    })
+    await app.handleInteraction(allowed.interaction)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, false)
+    assert.match(JSON.stringify(allowed.replies), /Autoplay off/)
+  })
+
+  test('a search pick posts a panel and its confirmation deletes itself', async () => {
+    const requests = []
+    const timers = []
+    const deleted = []
+    const channel = { id: '222222222222222222', send: async (body) => body }
+    const message = { id: 'confirm', async delete() { deleted.push(this.id) } }
+    const { app } = appFor({
+      poster: { request(guildId, textChannel) { requests.push({ guildId, textChannel }) } },
+      statusDeleteMs: 10_000,
+      schedule(fn, ms) {
+        const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+        timers.push(timer)
+        return timer
+      },
+      resolveTracks: async () => [{
+        kind: 'soundcloud',
+        title: 'First',
+        url: 'https://soundcloud.com/a/first',
+      }],
+    })
+    const search = mockInteraction({
+      commandName: 'search',
+      options: { query: 'song' },
+      botChannelId: null,
+    })
+    search.interaction.channel = channel
+    await app.handleInteraction(search.interaction)
+    const pick = mockInteraction({
+      kind: 'select',
+      customId: 'search:pick',
+      values: ['0'],
+      botChannelId: null,
+    })
+    pick.interaction.channel = channel
+    pick.interaction.fetchReply = async () => message
+    await app.handleInteraction(pick.interaction)
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].textChannel.id, channel.id)
+    assert.match(pick.replies.at(-1).payload.content, /Playing/)
+    assert.equal(timers[0].ms, 10_000)
+    await timers[0].fn()
+    assert.deepEqual(deleted, ['confirm'])
+  })
+
+  test('a stale panel button updates the live panel and does not say it is gone', async () => {
+    const edits = []
+    const panels = {
+      get: () => ({ channelId: '222222222222222222', messageId: 'current' }),
+      async edit(target, body) { edits.push({ target, body }) },
+      async show() {},
+      async save() {},
+      ids() { return [] },
+    }
+    const { app, music } = appFor({ panels })
+    const button = mockInteraction({
+      kind: 'button',
+      customId: 'np:skip',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    button.interaction.message = {
+      id: 'stale',
+      async edit(body) { edits.push({ stale: body }) },
+    }
+    await app.handleInteraction(button.interaction)
+    assert.equal(music.calls.at(-1)[0], 'skip')
+    const disabled = edits.find((entry) => entry.stale).stale.components[0].components
+    assert.equal(disabled.every((component) => component.disabled), true)
+    assert.equal(edits.some((entry) => entry.target?.messageId === 'current'), true)
+    assert.equal(JSON.stringify(button.replies).includes('gone'), false)
+  })
+
+  test('a deleted stale panel does not leave the ephemeral acknowledgement thinking', async () => {
+    const edits = []
+    const deleted = []
+    const panels = {
+      get: () => ({ channelId: '222222222222222222', messageId: 'current' }),
+      async edit(target, body) { edits.push({ target, body }) },
+      async show() {},
+      async save() {},
+      ids() { return [] },
+    }
+    const { app, music } = appFor({ panels })
+    const button = mockInteraction({
+      kind: 'button',
+      customId: 'np:skip',
+      botChannelId: '444444444444444444',
+      permissions: [PermissionFlagsBits.Connect, PermissionFlagsBits.ManageGuild],
+    })
+    button.interaction.deferUpdate = async () => {
+      throw Object.assign(new Error('unknown'), { code: 10008 })
+    }
+    button.interaction.deleteReply = async () => { deleted.push('ack') }
+    button.interaction.message = {
+      id: 'stale',
+      async edit() { throw Object.assign(new Error('unknown'), { code: 10008 }) },
+    }
+    await app.handleInteraction(button.interaction)
+    assert.equal(music.calls.at(-1)[0], 'skip')
+    assert.equal(edits.some((entry) => entry.target?.messageId === 'current'), true)
+    assert.deepEqual(deleted, ['ack'])
+    assert.equal(button.replies.some((entry) => entry.type === 'defer'), true)
+    assert.equal(JSON.stringify(button.replies).includes('gone'), false)
+  })
+
+  test('settings autoplay refreshes the panel button', async () => {
+    const pushes = []
+    const config = memoryConfig(structuredClone(baseConfig))
+    const { app } = appFor({
+      config,
+      progress: {
+        async push(...args) { pushes.push(args) },
+        mark() {},
+        stop() {},
+      },
+    })
+    const command = mockInteraction({
+      commandName: 'settings',
+      options: { subcommand: 'autoplay', enabled: true },
+      permissions: [PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(command.interaction)
+    assert.equal(config.get().guilds['111111111111111111'].autoplay, true)
+    assert.deepEqual(pushes, [['111111111111111111', 'action']])
+  })
+
+  test('a guild status delay wins over the root value, and the env value wins over both', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.statusDeleteSeconds = 10
+      draft.guilds['111111111111111111'].statusDeleteSeconds = 3
+    })
+    const timers = []
+    function remember(fn, ms) {
+      const timer = { fn, ms, cancelled: false, cancel() { this.cancelled = true } }
+      timers.push(timer)
+      return timer
+    }
+    const music = stubMusic()
+    music.pause = async () => ({ ok: true, message: 'Paused.' })
+    const channel = { id: '222222222222222222', send: async (body) => body }
+    const guildApp = appFor({
+      config,
+      music,
+      poster: { request() {} },
+      schedule: remember,
+    })
+    const paused = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+    })
+    paused.interaction.channel = channel
+    paused.interaction.fetchReply = async () => ({ async delete() {} })
+    await guildApp.app.handleInteraction(paused.interaction)
+    assert.equal(timers.at(-1).ms, 3_000)
+
+    const envApp = appFor({
+      config,
+      music,
+      poster: { request() {} },
+      schedule: remember,
+      env: { STATUS_DELETE_SECONDS: '7' },
+    })
+    const again = mockInteraction({
+      commandName: 'pause',
+      botChannelId: '444444444444444444',
+    })
+    again.interaction.channel = channel
+    again.interaction.fetchReply = async () => ({ async delete() {} })
+    await envApp.app.handleInteraction(again.interaction)
+    assert.equal(timers.at(-1).ms, 7_000)
+  })
+
+  test('setdjonly matches the command name without case', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    const { app } = appFor({ config })
+    const command = mockInteraction({
+      commandName: 'setdjonly',
+      options: { command: 'PlayFile', enabled: true },
+      permissions: [PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(command.interaction)
+    assert.match(command.replies.at(-1).payload.content, /\/playfile/)
+    assert.equal(config.get().guilds['111111111111111111'].djOnly.includes('playfile'), true)
+    const unknown = mockInteraction({
+      commandName: 'setdjonly',
+      options: { command: 'nope', enabled: true },
+      permissions: [PermissionFlagsBits.ManageGuild],
+    })
+    await app.handleInteraction(unknown.interaction)
+    assert.match(unknown.replies.at(-1).payload.content, /Unknown command/)
+  })
+
+  test('a request queues one track, and a set url queues its first track', async () => {
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.autoplay = true
+      draft.guilds['111111111111111111'].requestChannelId = '222222222222222222'
+      draft.guilds['111111111111111111'].autoplay = true
+    })
+    const music = stubMusic()
+    const catalog = Array.from({ length: 8 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+      artist: 'Artist',
+      durationMs: 1_000,
+    }))
+    const { app } = appFor({
+      config,
+      music,
+      requestChannel: true,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    const message = {
+      guildId: '111111111111111111',
+      channelId: '222222222222222222',
+      author: { id: '333333333333333333', bot: false, username: 'ada' },
+      member: {
+        voice: { channel: { id: '444444444444444444', type: ChannelType.GuildVoice } },
+        permissions: { has: () => false },
+        roles: { cache: { has: () => false } },
+      },
+      content: 'calm song',
+      guild: { members: { me: { id: 'bot' } } },
+      channel: {
+        id: '222222222222222222',
+        type: ChannelType.GuildText,
+        send: async (body) => body,
+        permissionsFor: () => ({ has: () => false }),
+      },
+      delete: async () => {},
+    }
+    await app.handleMessage(message)
+    const named = music.calls.filter((call) => call[0] === 'play')
+    assert.equal(named.length, 1)
+    assert.equal(named[0][3].length, 1)
+    assert.equal(named[0][3][0].title, 'Track 1')
+
+    await app.handleMessage({
+      ...message,
+      content: 'https://soundcloud.com/artist/sets/night',
+    })
+    const set = music.calls.filter((call) => call[0] === 'play')
+    assert.equal(set.length, 2)
+    assert.equal(set[1][3].length, 1)
+    assert.equal(set[1][3][0].title, 'Track 1')
+  })
+
+  test('play, playtop, and playskip each queue one search hit or the first set track', async () => {
+    const catalog = Array.from({ length: 8 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+    }))
+    const music = stubMusic()
+    const config = memoryConfig(structuredClone(baseConfig))
+    config.update((draft) => {
+      draft.autoplay = false
+    })
+    const { app } = appFor({
+      config,
+      music,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    for (const commandName of ['play', 'playtop', 'playskip']) {
+      const command = mockInteraction({
+        commandName,
+        options: { query: 'calm song' },
+        botChannelId: null,
+      })
+      await app.handleInteraction(command.interaction)
+    }
+    const named = music.calls.filter((call) => call[0] === 'play')
+    assert.deepEqual(named.map((call) => call[3].map((track) => track.title)), [
+      ['Track 1'],
+      ['Track 1'],
+      ['Track 1'],
+    ])
+    const set = mockInteraction({
+      commandName: 'play',
+      options: { query: 'https://soundcloud.com/artist/sets/night' },
+      botChannelId: null,
+    })
+    await app.handleInteraction(set.interaction)
+    assert.deepEqual(music.calls.at(-1)[3].map((track) => track.title), ['Track 1'])
+  })
+
+  test('search lists up to 10 and the pick queues that one track', async () => {
+    const catalog = Array.from({ length: 12 }, (_item, index) => ({
+      kind: 'soundcloud',
+      title: `Track ${index + 1}`,
+      url: `https://soundcloud.com/artist/track-${index + 1}`,
+      soundcloudId: String(index + 1),
+      artist: 'Artist',
+    }))
+    const music = stubMusic()
+    const { app } = appFor({
+      music,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        searchSoundCloud: async () => catalog,
+        resolveSoundCloud: async () => catalog,
+      }),
+    })
+    const search = mockInteraction({
+      commandName: 'search',
+      options: { query: 'calm song' },
+      botChannelId: null,
+    })
+    await app.handleInteraction(search.interaction)
+    const menu = search.replies.at(-1).payload.components[0].toJSON().components[0]
+    assert.equal(menu.options.length, 10)
+    assert.equal(menu.options[0].label, 'Track 1')
+    const pick = mockInteraction({
+      kind: 'select',
+      customId: 'search:pick',
+      values: ['3'],
+      botChannelId: null,
+    })
+    await app.handleInteraction(pick.interaction)
+    assert.deepEqual(music.calls.at(-1)[3].map((track) => track.title), ['Track 4'])
+  })
+
+  test('playlist add keeps a set, including a short link, and one result for a name or a single track', async () => {
+    const dir = tempDir()
+    const playlists = createPlaylistStore({ file: dir.path('playlists.json') })
+    const clientId = 'a'.repeat(32)
+    function rawTracks(prefix, count) {
+      return Array.from({ length: count }, (_item, index) => ({
+        id: index + 1,
+        title: `${prefix} ${index + 1}`,
+        permalink_url: `https://soundcloud.com/artist/${prefix.toLowerCase()}-${index + 1}`,
+        user: { username: 'Artist' },
+      }))
+    }
+    function jsonResponse(body) {
+      return {
+        ok: true,
+        status: 200,
+        async json() { return body },
+        async text() { return JSON.stringify(body) },
+      }
+    }
+    const { app } = appFor({
+      playlists,
+      resolveTracks: (input, options) => resolveTracks(input, {
+        ...options,
+        clientId,
+        fetchImpl: async (url) => {
+          const href = String(url)
+          if (href.includes('/search/tracks')) {
+            return jsonResponse({ collection: rawTracks('Hit', 8) })
+          }
+          const page = new URL(href).searchParams.get('url') ?? ''
+          if (page.startsWith('https://on.soundcloud.com/set')) {
+            return jsonResponse({ kind: 'playlist', tracks: rawTracks('Set', 4) })
+          }
+          if (page.startsWith('https://on.soundcloud.com/one')) {
+            return jsonResponse({
+              kind: 'track',
+              id: 42,
+              title: 'Only',
+              permalink_url: 'https://soundcloud.com/artist/only',
+              user: { username: 'Artist' },
+            })
+          }
+          if (page.includes('/sets/')) {
+            return jsonResponse({ kind: 'playlist', tracks: rawTracks('Canon', 5) })
+          }
+          return jsonResponse({
+            kind: 'track',
+            id: 7,
+            title: 'Fallback',
+            permalink_url: 'https://soundcloud.com/artist/fallback',
+            user: { username: 'Artist' },
+          })
+        },
+      }),
+    })
+    async function run(name, sub, query) {
+      const command = mockInteraction({
+        commandName: 'playlist',
+        options: { subcommand: sub, name, query },
+      })
+      await app.handleInteraction(command.interaction)
+      return command
+    }
+    try {
+      await run('Night', 'create')
+      const shortSet = await run('Night', 'add', 'https://on.soundcloud.com/setshort')
+      assert.equal(playlists.find('111111111111111111', 'Night').tracks.length, 4)
+      assert.match(shortSet.replies.at(-1).payload.content, /Added 4 tracks/)
+
+      await run('Single', 'create')
+      const shortTrack = await run('Single', 'add', 'https://on.soundcloud.com/oneshort')
+      assert.equal(playlists.find('111111111111111111', 'Single').tracks.length, 1)
+      assert.equal(playlists.find('111111111111111111', 'Single').tracks[0].title, 'Only')
+      assert.match(shortTrack.replies.at(-1).payload.content, /Added 1 track/)
+
+      await run('Words', 'create')
+      await run('Words', 'add', 'calm song')
+      assert.equal(playlists.find('111111111111111111', 'Words').tracks.length, 1)
+
+      await run('Canon', 'create')
+      const canonical = await run('Canon', 'add', 'https://soundcloud.com/artist/sets/night')
+      assert.equal(playlists.find('111111111111111111', 'Canon').tracks.length, 5)
+      assert.match(canonical.replies.at(-1).payload.content, /Added 5 tracks/)
+
+      const oneMore = await run('Words', 'addtrack', 'https://soundcloud.com/artist/sets/night')
+      assert.equal(playlists.find('111111111111111111', 'Words').tracks.length, 2)
+      assert.match(oneMore.replies.at(-1).payload.content, /Added 1 track/)
+    } finally {
+      dir.remove()
+    }
   })
 })

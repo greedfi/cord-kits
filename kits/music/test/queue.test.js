@@ -9,6 +9,7 @@ import {
   insertFront,
   formatQueue,
   moveTrack,
+  normalizeTrackUrl,
   parseClock,
   promote,
   removeAt,
@@ -16,12 +17,33 @@ import {
   seekTo,
   setVolume,
   shuffleTracks,
+  splitDuplicates,
   stop,
+  trackIdentity,
 } from '../src/queue.js'
 
 const track = (url, title = url) => ({ kind: 'direct', url, title })
 
 describe('queue', () => {
+  test('track identity prefers a soundcloud id and ignores tracking on a url', () => {
+    assert.equal(trackIdentity({ soundcloudId: '9', url: 'https://soundcloud.com/a/b' }), 'sc:9')
+    assert.equal(
+      normalizeTrackUrl('https://CDN.Example.com/a.mp3/?utm_source=x&si=1'),
+      'https://cdn.example.com/a.mp3',
+    )
+    const state = {
+      current: { url: 'https://cdn.example.com/a.mp3', title: 'A' },
+      tracks: [{ soundcloudId: '4', url: 'https://soundcloud.com/a/b', title: 'B' }],
+    }
+    const split = splitDuplicates(state, [
+      { url: 'https://cdn.example.com/a.mp3/', title: 'A2' },
+      { soundcloudId: '4', url: 'https://soundcloud.com/a/other', title: 'B2' },
+      { url: 'https://cdn.example.com/c.mp3', title: 'C' },
+    ])
+    assert.deepEqual(split.accepted.map((item) => item.title), ['C'])
+    assert.equal(split.skipped.length, 2)
+  })
+
   test('enqueue, promote, skip, and stop are immutable', () => {
     const initial = createQueueState(40)
     const first = enqueue(initial, track('https://example.com/a.mp3', 'A'), 2)
@@ -43,9 +65,10 @@ describe('queue', () => {
     assert.equal(ended.state.current, null)
 
     const playing = promote(second.state)
-    const stopped = stop(playing.state)
+    const stopped = stop({ ...playing.state, history: [track('https://example.com/old.mp3', 'Old')] })
     assert.equal(stopped.current, null)
     assert.deepEqual(stopped.tracks, [])
+    assert.deepEqual(stopped.history, [])
     assert.equal(playing.state.current.title, 'A')
   })
 

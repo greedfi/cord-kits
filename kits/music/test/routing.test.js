@@ -270,9 +270,15 @@ describe('command routing', () => {
       music,
       requestChannel: false,
       now: () => 1_000,
-      resolveTracks: (input) => {
+      resolveTracks: (input, options) => {
         seen.push(input)
-        return resolveTracks(input, { fetchImpl, requestImpl, clientId, lookup: async () => [{ address: '1.1.1.1', family: 4 }] })
+        return resolveTracks(input, {
+          fetchImpl,
+          requestImpl,
+          clientId,
+          lookup: async () => [{ address: '1.1.1.1', family: 4 }],
+          ...options,
+        })
       },
     })
     const cases = [

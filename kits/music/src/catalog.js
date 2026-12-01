@@ -23,6 +23,7 @@ export const CONTROL_COMMANDS = [
   'leave',
   'sleep',
   'filter',
+  'autoplay',
   'playlist',
 ]
 
@@ -44,6 +45,8 @@ export const BUTTON_COMMANDS = {
   'np:loop': 'loop',
   'np:shuffle': 'shuffle',
   'np:stop': 'stop',
+  'np:lyrics': 'lyrics',
+  'np:autoplay': 'autoplay',
 }
 
 export const LOOP_MODES = ['off', 'song', 'queue']

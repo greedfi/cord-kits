@@ -1,6 +1,6 @@
 import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js'
 import { TEXT_CHANNEL_TYPES } from './channels.js'
-import { CONTROL_COMMANDS, LOOP_MODES } from './catalog.js'
+import { LOOP_MODES } from './catalog.js'
 
 const connect = PermissionFlagsBits.Connect
 const manage = PermissionFlagsBits.ManageGuild
@@ -25,6 +25,10 @@ function queryCommand(name, description) {
       .setDescription('Song name, SoundCloud link, direct audio URL, or radio stream')
       .setRequired(true)
       .setMaxLength(200))
+    .addBooleanOption((option) => option
+      .setName('allow_duplicate')
+      .setDescription('Queue it even if it is already playing or waiting')
+      .setRequired(false))
 }
 
 const playlist = command('playlist', 'Save and play lists of tracks on this server.', connect)
@@ -134,6 +138,11 @@ export const commands = [
   command('ping', 'Show the bot latency.'),
   command('sleep', 'Leave the voice channel after a number of minutes.', connect)
     .addIntegerOption((option) => option.setName('minutes').setDescription('Minutes to wait. Use 0 to cancel.').setRequired(true).setMinValue(0).setMaxValue(360)),
+  command('autoplay', 'Play a related track when the queue ends.', connect)
+    .addBooleanOption((option) => option
+      .setName('enabled')
+      .setDescription('Turn autoplay on or off. Omit to toggle.')
+      .setRequired(false)),
   command('filter', 'Apply a bass boost, nightcore, or 8D filter.', connect)
     .addStringOption((option) => option
       .setName('preset')
@@ -160,9 +169,9 @@ export const commands = [
   command('setdjonly', 'Choose which commands require the DJ role.', manage)
     .addStringOption((option) => option
       .setName('command')
-      .setDescription('Command name')
+      .setDescription('Command name, such as skip or autoplay')
       .setRequired(true)
-      .addChoices(...CONTROL_COMMANDS.map((name) => ({ name, value: name }))))
+      .setMaxLength(32))
     .addBooleanOption((option) => option.setName('enabled').setDescription('Require the DJ role').setRequired(true)),
   command('texttoggle', 'Allow or block a text channel.', manage)
     .addChannelOption((option) => option

@@ -12,6 +12,10 @@ export const SAFE_MENTIONS = { parse: [] }
 export const PROGRESS_INTERVAL_MS = 12_000
 export const MIN_EDIT_GAP_MS = 4_000
 
+export function isMissingMessage(error) {
+  return error?.code === 10008 || error?.code === 10003 || error?.code === 50001
+}
+
 export function formatClock(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '0:00'
   const total = Math.floor(ms / 1000)
@@ -79,12 +83,30 @@ export function nowPlayingPayload(snapshot, now = Date.now()) {
   )
   const stopRow = new ActionRowBuilder().addComponents(
     button('np:stop', 'Stop', ButtonStyle.Danger, idle && !snapshot.connected),
+    button('np:lyrics', 'Lyrics', ButtonStyle.Secondary, !current),
+    button(
+      'np:autoplay',
+      snapshot.autoplay ? 'Autoplay on' : 'Autoplay off',
+      snapshot.autoplay ? ButtonStyle.Success : ButtonStyle.Secondary,
+      false,
+    ),
   )
   return {
     embeds: [embed],
     components: [row, stopRow],
     allowedMentions: SAFE_MENTIONS,
   }
+}
+
+export function disablePanelButtons(payload) {
+  const components = (payload?.components ?? []).map((row) => {
+    const json = typeof row.toJSON === 'function' ? row.toJSON() : row
+    return {
+      ...json,
+      components: (json.components ?? []).map((component) => ({ ...component, disabled: true })),
+    }
+  })
+  return { components, allowedMentions: SAFE_MENTIONS }
 }
 
 export function searchMenu(results) {

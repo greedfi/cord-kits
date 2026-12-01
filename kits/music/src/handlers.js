@@ -6,12 +6,14 @@ import {
   voiceAllowed,
   voicePermissionMessage,
 } from './access.js'
-import { CONFIG_COMMANDS, FILTER_IDS, LOOP_MODES } from './catalog.js'
-import { redact } from './env.js'
-import { nowPlayingPayload, SAFE_MENTIONS, searchMenu } from './nowplaying.js'
+import { CONFIG_COMMANDS, CONTROL_COMMANDS, FILTER_IDS, LOOP_MODES } from './catalog.js'
+import { configuredSeconds, redact } from './env.js'
+import { fetchLyrics, lyricsMessage } from './lyrics.js'
+import { disablePanelButtons, isMissingMessage, nowPlayingPayload, SAFE_MENTIONS, searchMenu } from './nowplaying.js'
 import { formatQueue, parseClock, safeLabel } from './queue.js'
 import { resolveTracks as defaultResolveTracks } from './resolve.js'
 import { guildSettings, waitingLimit } from './settings.js'
+import { MAX_TRACKS_PER_PLAYLIST } from './playlists.js'
 import { isGuildMessageChannel } from './channels.js'
 import { SourceError } from './sources.js'
 
@@ -25,7 +27,7 @@ const NEEDS_SAME_VOICE = new Set([
 const LOCKED = new Set([
   'play', 'playfile', 'playskip', 'playtop', 'search', 'pause', 'resume', 'skip', 'back',
   'replay', 'stop', 'loop', 'shuffle', 'move', 'remove', 'clear', 'seek',
-  'forward', 'rewind', 'volume', 'join', 'leave', 'sleep', 'filter', 'playlist',
+  'forward', 'rewind', 'volume', 'join', 'leave', 'sleep', 'filter', 'autoplay', 'playlist',
 ])
 const PLACEMENTS = { play: 'end', playfile: 'end', playskip: 'skip', playtop: 'top' }
 const PLAYLIST_ERRORS = {
@@ -117,10 +119,62 @@ function checkVoice(commandName, interaction, settings) {
   return null
 }
 
+function defaultSchedule(fn, ms) {
+  const id = setTimeout(() => {
+    Promise.resolve(fn()).catch(logError)
+  }, ms)
+  return { cancel() { clearTimeout(id) } }
+}
+
 export function createApp(deps) {
   const resolveTracks = deps.resolveTracks ?? defaultResolveTracks
   const now = deps.now ?? (() => Date.now())
+  const schedule = deps.schedule ?? defaultSchedule
   const searches = new Map()
+  const deletes = new Set()
+
+  function statusDeleteMs(guildId) {
+    if (typeof deps.statusDeleteMs === 'number') return deps.statusDeleteMs
+    if (typeof deps.statusDeleteMs === 'function') return deps.statusDeleteMs()
+    const configured = guildId
+      ? settingsFor(guildId).statusDeleteSeconds
+      : deps.config.get().statusDeleteSeconds
+    return configuredSeconds({
+      env: deps.env ?? process.env,
+      name: 'STATUS_DELETE_SECONDS',
+      configured,
+      fallback: 10,
+    }) * 1000
+  }
+
+  function scheduleStatusDelete(message, guildId) {
+    const ms = statusDeleteMs(guildId)
+    if (!ms || ms <= 0) return
+    if (!message || typeof message.delete !== 'function') return
+    const timer = schedule(() => {
+      deletes.delete(timer)
+      return Promise.resolve(message.delete()).catch((error) => {
+        if (isMissingMessage(error)) return
+        logError(error)
+      })
+    }, ms)
+    deletes.add(timer)
+  }
+
+  function stopStatusDeletes() {
+    for (const timer of deletes) timer.cancel()
+    deletes.clear()
+  }
+
+  async function confirm(interaction, payload) {
+    await present(interaction, payload)
+    try {
+    const message = await interaction.fetchReply?.()
+    scheduleStatusDelete(message, interaction.guildId)
+    } catch (error) {
+      logError(error)
+    }
+  }
 
   function settingsFor(guildId) {
     return guildSettings(deps.config.get(), guildId)
@@ -140,6 +194,17 @@ export function createApp(deps) {
     searches.set(`${guildId}:${userId}`, { results, at: stamp })
   }
 
+  async function playerChannel(interaction, guildId) {
+    const settings = settingsFor(guildId)
+    if (deps.requestChannel && settings.requestChannelId && interaction.guild?.channels) {
+      const channel = interaction.guild.channels.cache?.get?.(settings.requestChannelId)
+        ?? await interaction.guild.channels.fetch(settings.requestChannelId).catch(() => null)
+      if (channel) return channel
+    }
+    if (interaction.channel && typeof interaction.channel.send === 'function') return interaction.channel
+    return null
+  }
+
   async function showSavedPanel(guild, guildId) {
     const settings = settingsFor(guildId)
     if (!deps.requestChannel || !settings.requestChannelId || !deps.panels) return false
@@ -152,9 +217,16 @@ export function createApp(deps) {
   }
 
   async function replyWithPlayer(interaction, guildId, text) {
+    const channel = deps.poster ? await playerChannel(interaction, guildId) : null
+    if (deps.poster && channel) {
+      await confirm(interaction, { content: text })
+      deps.poster.request(guildId, channel)
+      deps.progress?.mark(guildId)
+      return
+    }
     const saved = await showSavedPanel(interaction.guild, guildId)
     if (saved) {
-      await present(interaction, { content: text })
+      await confirm(interaction, { content: text })
       return
     }
     const body = nowPlayingPayload(deps.music.snapshot(guildId), now())
@@ -169,19 +241,17 @@ export function createApp(deps) {
   }
 
   async function playResolved(interaction, placement) {
-    const settings = settingsFor(interaction.guildId)
     const file = interaction.commandName === 'playfile'
     const tracks = await resolveTracks({
       query: file ? null : interaction.options.getString('query'),
       attachment: file ? interaction.options.getAttachment('file') : null,
-      mode: 'play',
-      limit: waitingLimit(settings),
-    })
+    }, { mode: 'one' })
     const result = await deps.music.play(
       interaction.guildId,
       userVoice(interaction),
       tagTracks(tracks, interaction.user),
       placement,
+      { allowDuplicate: interaction.options.getBoolean('allow_duplicate') === true },
     )
     if (!result.ok) {
       await present(interaction, { content: result.message })
@@ -258,11 +328,13 @@ export function createApp(deps) {
       return
     }
     if (sub === 'add' || sub === 'addtrack') {
-      const tracks = await resolveTracks({
-        query: interaction.options.getString('query', true),
-        mode: sub === 'addtrack' ? 'one' : 'play',
-        limit: 100,
-      })
+      const query = interaction.options.getString('query', true)
+      const tracks = await resolveTracks(
+        { query },
+        sub === 'add'
+          ? { mode: 'play', limit: MAX_TRACKS_PER_PLAYLIST }
+          : { mode: 'one' },
+      )
       const result = store.addTracks({
         guildId: interaction.guildId,
         actorId,
@@ -330,11 +402,10 @@ export function createApp(deps) {
       return
     }
     if (commandName === 'search') {
-      const results = await resolveTracks({
-        query: interaction.options.getString('query', true),
-        mode: 'search',
-        limit: 10,
-      })
+      const results = await resolveTracks(
+        { query: interaction.options.getString('query', true) },
+        { mode: 'search', limit: 10 },
+      )
       rememberSearch(guildId, interaction.user.id, results)
       await present(interaction, { content: 'Pick a track.', ...searchMenu(results) })
       return
@@ -370,17 +441,20 @@ export function createApp(deps) {
     }
     if (commandName === 'stop') {
       const result = await deps.music.stop(guildId)
-      await present(interaction, { content: result.message })
+      if (result.ok) await confirm(interaction, { content: result.message })
+      else await present(interaction, { content: result.message })
       return
     }
     if (commandName === 'leave') {
       const result = await deps.music.leave(guildId)
-      await present(interaction, { content: result.message })
+      if (result.ok) await confirm(interaction, { content: result.message })
+      else await present(interaction, { content: result.message })
       return
     }
     if (commandName === 'join') {
       const result = await deps.music.join(guildId, userVoice(interaction))
-      await present(interaction, { content: result.message })
+      if (result.ok) await confirm(interaction, { content: result.message })
+      else await present(interaction, { content: result.message })
       return
     }
     if (commandName === 'queue') {
@@ -444,7 +518,16 @@ export function createApp(deps) {
     }
     if (commandName === 'volume') {
       const result = await deps.music.volume(guildId, interaction.options.getInteger('level', true))
-      await present(interaction, { content: result.message })
+      if (result.ok) await confirm(interaction, { content: result.message })
+      else await present(interaction, { content: result.message })
+      return
+    }
+    if (commandName === 'autoplay') {
+      const specified = interaction.options.getBoolean('enabled')
+      const enabled = specified == null ? !settings.autoplay : specified
+      writeGuild(guildId, { autoplay: enabled })
+      await confirm(interaction, { content: `Autoplay is ${enabled ? 'on' : 'off'}.` })
+      await deps.progress?.push?.(guildId, 'action')
       return
     }
     if (commandName === 'filter') {
@@ -460,7 +543,8 @@ export function createApp(deps) {
     }
     if (commandName === 'sleep') {
       const result = await deps.music.sleep(guildId, interaction.options.getInteger('minutes', true))
-      await present(interaction, { content: result.message })
+      if (result.ok) await confirm(interaction, { content: result.message })
+      else await present(interaction, { content: result.message })
       return
     }
     if (commandName === 'ping') {
@@ -491,7 +575,12 @@ export function createApp(deps) {
       return
     }
     if (commandName === 'setdjonly') {
-      const name = interaction.options.getString('command', true)
+      const typed = interaction.options.getString('command', true)
+      const name = CONTROL_COMMANDS.find((command) => command.toLowerCase() === typed.toLowerCase())
+      if (!name) {
+        await finish(interaction, 'Unknown command.')
+        return
+      }
       const enabled = interaction.options.getBoolean('enabled', true)
       const next = new Set(settings.djOnly)
       if (enabled) next.add(name)
@@ -540,6 +629,7 @@ export function createApp(deps) {
         `Queue: ${waitingLimit(settings)} waiting tracks${settings.extendedQueue ? ' (extended)' : ''}`,
         `Autoplay: ${settings.autoplay ? 'on' : 'off'}`,
         `24/7: ${settings.stayConnected ? 'on' : 'off'}`,
+        `Alone leave: ${aloneLeaveLabel(settings)}`,
         `Filter: ${settings.filter === '8d' ? '8D' : settings.filter}`,
         `DJ role: ${settings.djRoleId ? 'set' : 'unset'}`,
         `DJ-only: ${settings.djOnly.length === 0 ? 'none' : settings.djOnly.join(', ')}`,
@@ -557,6 +647,7 @@ export function createApp(deps) {
       const enabled = interaction.options.getBoolean('enabled', true)
       writeGuild(guildId, { autoplay: enabled })
       await finish(interaction, `Autoplay is ${enabled ? 'on' : 'off'}.`)
+      await deps.progress?.push?.(guildId, 'action')
       return
     }
     if (sub === 'extended') {
@@ -643,11 +734,95 @@ export function createApp(deps) {
       await interaction.reply(ephemeral(voiceDenial))
       return
     }
-    await interaction.deferUpdate()
+    if (commandName === 'lyrics') {
+      await onLyrics(interaction)
+      return
+    }
+    let ephemeralAck = false
+    try {
+      await interaction.deferUpdate()
+    } catch (error) {
+      if (!isMissingMessage(error)) throw error
+      const current = deps.panels?.get?.(interaction.guildId)
+      if (!current) {
+        if (!interaction.replied && !interaction.deferred) {
+          await interaction.reply(ephemeral('That player is gone.')).catch(() => {})
+        }
+        return
+      }
+      if (!interaction.deferred && !interaction.replied) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral }).catch(() => {})
+        ephemeralAck = Boolean(interaction.deferred)
+      }
+    }
     const result = await runButton(commandName, interaction.guildId)
-    await interaction.editReply(nowPlayingPayload(deps.music.snapshot(interaction.guildId), now()))
+    await showButtonPanel(interaction, interaction.guildId, ephemeralAck)
     deps.progress?.mark(interaction.guildId)
     if (!result.ok) await interaction.followUp(ephemeral(result.message))
+  }
+
+  async function showButtonPanel(interaction, guildId, ephemeralAck = false) {
+    const payload = nowPlayingPayload(deps.music.snapshot(guildId), now())
+    const current = deps.panels?.get?.(guildId)
+    const clickedId = interaction.message?.id
+    const stale = Boolean(current?.messageId && clickedId && clickedId !== current.messageId)
+    if (stale) {
+      try {
+        if (typeof interaction.message.edit === 'function') {
+          await interaction.message.edit(disablePanelButtons(payload))
+        }
+      } catch (error) {
+        if (!isMissingMessage(error)) throw error
+      }
+      try {
+        await deps.panels.edit(current, payload)
+      } catch (error) {
+        if (!isMissingMessage(error)) throw error
+      }
+      if (ephemeralAck) await interaction.deleteReply().catch(() => {})
+      return
+    }
+    try {
+      await interaction.editReply(payload)
+    } catch (error) {
+      if (!isMissingMessage(error)) throw error
+      if (current && clickedId === current.messageId) {
+        await interaction.followUp(ephemeral('That player is gone.')).catch(() => {})
+        return
+      }
+      if (current) {
+        try {
+          await deps.panels.edit(current, payload)
+        } catch (editError) {
+          if (!isMissingMessage(editError)) throw editError
+        }
+        return
+      }
+      await interaction.followUp(ephemeral('That player is gone.')).catch(() => {})
+    }
+  }
+
+  async function onLyrics(interaction) {
+    try {
+      if (!interaction.deferred && !interaction.replied) {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+      }
+    } catch (error) {
+      if (isMissingMessage(error)) return
+      throw error
+    }
+    const current = deps.music.snapshot(interaction.guildId).current
+    const result = current
+      ? await fetchLyrics(current, { fetchImpl: deps.fetchImpl, timeoutMs: deps.lyricsTimeoutMs })
+      : { ok: false }
+    const payload = result.ok
+      ? lyricsMessage(result)
+      : { content: 'No lyrics found.', allowedMentions: SAFE_MENTIONS }
+    try {
+      await interaction.editReply(payload)
+    } catch (error) {
+      if (!isMissingMessage(error)) throw error
+    }
   }
 
   async function runButton(commandName, guildId) {
@@ -662,6 +837,11 @@ export function createApp(deps) {
       return deps.music.loop(guildId, next)
     }
     if (commandName === 'shuffle') return deps.music.shuffle(guildId)
+    if (commandName === 'autoplay') {
+      const enabled = !settingsFor(guildId).autoplay
+      writeGuild(guildId, { autoplay: enabled })
+      return { ok: true, message: `Autoplay is ${enabled ? 'on' : 'off'}.` }
+    }
     return deps.music.stop(guildId)
   }
 
@@ -706,9 +886,20 @@ export function createApp(deps) {
       components: [],
       allowedMentions: SAFE_MENTIONS,
     })
-    if (result.ok) {
-      await showSavedPanel(interaction.guild, interaction.guildId)
-      deps.progress?.push?.(interaction.guildId, 'action')
+    if (!result.ok) return
+    const channel = deps.poster ? await playerChannel(interaction, interaction.guildId) : null
+    if (deps.poster && channel) {
+      deps.poster.request(interaction.guildId, channel)
+      deps.progress?.mark?.(interaction.guildId)
+    } else {
+      const saved = await showSavedPanel(interaction.guild, interaction.guildId)
+      if (!saved) deps.progress?.push?.(interaction.guildId, 'action')
+    }
+    try {
+      const message = await interaction.fetchReply?.()
+      scheduleStatusDelete(message, interaction.guildId)
+    } catch (error) {
+      logError(error)
     }
   }
 
@@ -812,14 +1003,11 @@ export function createApp(deps) {
       return
     }
     try {
-      const tracks = await resolveTracks({
-        query: content,
-        mode: 'one',
-        limit: waitingLimit(settings),
-      })
+      const tracks = await resolveTracks({ query: content }, { mode: 'one' })
       const result = await deps.music.play(message.guildId, voice, tagTracks(tracks, message.author), 'end')
       if (!result.ok) {
-        await message.channel.send(plainMessage(result.message)).catch(logError)
+        const warning = await message.channel.send(plainMessage(result.message)).catch(logError)
+        if (result.duplicate) scheduleStatusDelete(warning, message.guildId)
         return
       }
       if (settings.requestAutoDelete) {
@@ -828,7 +1016,10 @@ export function createApp(deps) {
           await message.delete().catch(logError)
         }
       }
-      if (deps.panels) {
+      if (deps.poster) {
+        deps.poster.request(message.guildId, message.channel)
+        deps.progress?.mark(message.guildId)
+      } else if (deps.panels) {
         await deps.panels.show(
           message.guildId,
           message.channel,
@@ -842,7 +1033,17 @@ export function createApp(deps) {
     }
   }
 
-  return { handleInteraction, handleMessage, searches }
+  function aloneLeaveLabel(settings) {
+    const seconds = configuredSeconds({
+      env: deps.env ?? process.env,
+      name: 'ALONE_TIMEOUT_SECONDS',
+      configured: settings.aloneTimeoutSeconds,
+      fallback: 120,
+    })
+    return seconds === 0 ? 'off' : `${seconds}s`
+  }
+
+  return { handleInteraction, handleMessage, searches, stop: stopStatusDeletes }
 }
 
 function plainMessage(content) {
