@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { Client, Events, GatewayIntentBits } from 'discord.js'
-import { handleAutoMod } from './automod/run.js'
+import { Client, Events, GatewayIntentBits, Partials } from 'discord.js'
+import { handleAutoMod, handleMessageUpdate } from './automod/run.js'
 import { createAutomod } from './automod/index.js'
 import { createCaseStore } from './cases.js'
 import { configFilePath, createConfigStore, createLogger, loadSchema } from './config.js'
@@ -16,6 +16,16 @@ import { inviteUrl } from './permissions.js'
 import { createRaidSync, desiredSlowmodes } from './raid.js'
 
 const kitRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+export const clientOptions = {
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMembers,
+  ],
+  partials: [Partials.Message, Partials.Channel],
+}
 
 async function setSlowmode(guild, channelId, seconds) {
   const channel = guild.channels.cache.get(channelId)
@@ -51,14 +61,7 @@ export async function main() {
   const joinWindow = createJoinWindow()
   let ready = false
 
-  const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-      GatewayIntentBits.GuildMembers,
-    ],
-  })
+  const client = new Client(clientOptions)
 
   async function syncGuild(guild) {
     const raidMode = config.get().guilds?.[guild.id]?.raidMode
@@ -100,10 +103,7 @@ export async function main() {
   })
 
   client.on(Events.MessageUpdate, (before, after) => {
-    if (!after?.guild || !after.author || after.author.bot) return
-    if (typeof before?.content !== 'string' || typeof after.content !== 'string') return
-    if (before.content === after.content) return
-    handleAutoMod(after, { automod, cases, config, edited: true }).catch((error) => {
+    handleMessageUpdate(before, after, { automod, cases, config }).catch((error) => {
       console.error(redact(error))
     })
   })

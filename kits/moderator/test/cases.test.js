@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -129,5 +129,37 @@ describe('cases', () => {
     assert.match(formatCase(getCase(cleared.data, 'g', 1)), /Active: no/)
     assert.match(formatWarnings('User', activeWarnings(data, 'g', 'u')), /#1 · 1/)
     assert.throws(() => clearWarnings(cleared.data, 'g', 'u'), /no warnings/)
+  })
+
+  test('a corrupt cases file stops startup and is not replaced or migrated', () => {
+    const dir = tempDir()
+    try {
+      const filePath = dir.path('cases.json')
+      const warningsPath = dir.path('warnings.json')
+      writeFileSync(filePath, '{')
+      writeFileSync(warningsPath, JSON.stringify({
+        g: [{ id: 1, userId: 'u', moderatorId: 'm', reason: 'keep', at: 't' }],
+      }))
+      assert.throws(() => createCaseStore({ filePath, warningsPath }), /cases\.json/)
+      assert.equal(readFileSync(filePath, 'utf8'), '{')
+      assert.match(readFileSync(warningsPath, 'utf8'), /keep/)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('a corrupt warnings file is left in place and cases start empty', () => {
+    const dir = tempDir()
+    try {
+      const filePath = dir.path('cases.json')
+      const warningsPath = dir.path('warnings.json')
+      writeFileSync(warningsPath, '{')
+      const store = createCaseStore({ filePath, warningsPath })
+      assert.equal(store.list('g').total, 0)
+      assert.equal(readFileSync(warningsPath, 'utf8'), '{')
+      assert.equal(existsSync(filePath), false)
+    } finally {
+      dir.remove()
+    }
   })
 })

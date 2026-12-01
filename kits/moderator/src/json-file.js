@@ -2,11 +2,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 export function readJson(filePath, fsImpl = fs) {
+  let text
   try {
-    return { ok: true, value: JSON.parse(fsImpl.readFileSync(filePath, 'utf8')) }
+    text = fsImpl.readFileSync(filePath, 'utf8')
   } catch (error) {
     if (error.code === 'ENOENT') return { ok: false, missing: true, error }
     throw error
+  }
+  try {
+    return { ok: true, value: JSON.parse(text) }
+  } catch (error) {
+    return { ok: false, error }
   }
 }
 

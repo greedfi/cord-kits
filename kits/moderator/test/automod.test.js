@@ -1,5 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { GatewayIntentBits, Partials } from 'discord.js'
 import {
   applyMessageActions,
   automodPunishmentBlock,
@@ -12,7 +13,8 @@ import { invites } from '../src/automod/invites.js'
 import { mentions } from '../src/automod/mentions.js'
 import { createSpamTracker } from '../src/automod/spam.js'
 import { word } from '../src/automod/word.js'
-import { handleAutoMod } from '../src/automod/run.js'
+import { handleAutoMod, handleMessageUpdate } from '../src/automod/run.js'
+import { clientOptions } from '../src/index.js'
 import { createCaseStore } from '../src/cases.js'
 import { FILTER_KEYS } from '../src/settings.js'
 import { defaultGuildSettings } from '../src/settings.js'
@@ -81,6 +83,10 @@ describe('auto-mod rules', () => {
       },
     })
     assert.equal(mentions(cached, { enabled: true, maxMentions: 1 }).detail, '2')
+    assert.equal(mentions(message(`${five} @everyone`, { mentions: { everyone: true } }), mentionRule).detail, '6')
+    assert.equal(mentions(message('@here'), { enabled: true, maxMentions: 0 }).detail, '1')
+    assert.equal(mentions(message('ping', { mentions: { everyone: true } }), { enabled: true, maxMentions: 0 }).detail, '1')
+    assert.equal(mentions(message('@everyone @here'), { enabled: true, maxMentions: 1 }).detail, '2')
 
     const capsRule = { enabled: true, percent: 70, minLength: 8 }
     assert.equal(caps(message('HELLO!!'), capsRule), null)
@@ -109,6 +115,12 @@ describe('auto-mod rules', () => {
     const later = createSpamTracker()
     later.hit(base, rule, 0)
     assert.equal(later.hit(base, rule, 5000), null)
+    const idle = createSpamTracker()
+    const person = (id) => ({ guild: { id: 'g' }, channel: { id: 'c' }, author: { id } })
+    idle.hit(person('idle'), rule, 0)
+    assert.equal(idle.size(), 1)
+    idle.hit(person('active'), rule, 5000)
+    assert.equal(idle.size(), 1)
   })
 
   test('exemptions, edits, and combined actions', () => {
@@ -227,6 +239,108 @@ describe('auto-mod rules', () => {
       assert.equal(outcome.entry.type, 'automod')
       assert.equal(outcome.entry.extras.block, 'owner')
       assert.equal(cases.warnings(guildId, 'owner').length, 0)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('the client loads uncached messages and a partial edit is evaluated', async () => {
+    assert.deepEqual(clientOptions.partials, [Partials.Message, Partials.Channel])
+    assert.deepEqual(clientOptions.intents, [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
+      GatewayIntentBits.GuildMembers,
+    ])
+    const dir = tempDir()
+    try {
+      const cases = createCaseStore({ filePath: dir.path('cases.json') })
+      const settings = enable(defaultGuildSettings(), 'word', { words: ['spam'], actions: ['delete'] })
+      const config = { get: () => ({ guilds: { [guildId]: settings } }) }
+      const deleted = []
+      const full = {
+        content: 'spam',
+        guild: {
+          id: guildId,
+          name: 'Server',
+          ownerId: 'owner',
+          members: { me: { id: 'bot', roles: { highest: { position: 10 } } } },
+          channels: { cache: new Map() },
+        },
+        author: { id: 'user', bot: false, tag: 'User#0001' },
+        member: { id: 'user', roles: { cache: new Map(), highest: { position: 1 } } },
+        channelId: '333333333333333333',
+        deletable: true,
+        delete: async () => deleted.push('delete'),
+      }
+      const outcome = await handleMessageUpdate({}, {
+        partial: true,
+        content: null,
+        author: null,
+        fetch: async () => full,
+      }, { automod: createAutomod(), cases, config })
+      assert.deepEqual(deleted, ['delete'])
+      assert.equal(outcome.entry.type, 'automod')
+      const unchanged = await handleMessageUpdate({ content: 'spam' }, { ...full, partial: false }, {
+        automod: createAutomod(),
+        cases,
+        config,
+      })
+      assert.equal(unchanged, null)
+      const missing = await handleMessageUpdate({}, {
+        partial: true,
+        fetch: async () => {
+          const error = new Error('Unknown Message')
+          error.code = 10008
+          throw error
+        },
+      }, { automod: createAutomod(), cases, config })
+      assert.equal(missing, null)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('a missing member is fetched before role exemptions are applied', async () => {
+    const dir = tempDir()
+    try {
+      const cases = createCaseStore({ filePath: dir.path('cases.json') })
+      const roleId = '444444444444444444'
+      const settings = enable(defaultGuildSettings(), 'word', { words: ['spam'], actions: ['delete'] })
+      settings.exemptRoleIds = [roleId]
+      const deleted = []
+      let fetched = false
+      const outcome = await handleAutoMod({
+        content: 'spam',
+        guild: {
+          id: guildId,
+          name: 'Server',
+          ownerId: 'owner',
+          members: {
+            me: { id: 'bot', roles: { highest: { position: 10 } } },
+            fetch: async () => {
+              fetched = true
+              return {
+                id: 'user',
+                roles: { cache: new Map([[roleId, {}]]), highest: { position: 1 } },
+              }
+            },
+          },
+          channels: { cache: new Map() },
+        },
+        author: { id: 'user', bot: false, tag: 'User#0001' },
+        channelId: '333333333333333333',
+        deletable: true,
+        delete: async () => deleted.push('delete'),
+      }, {
+        automod: createAutomod(),
+        cases,
+        config: { get: () => ({ guilds: { [guildId]: settings } }) },
+      })
+      assert.equal(fetched, true)
+      assert.equal(outcome, null)
+      assert.deepEqual(deleted, [])
+      assert.equal(cases.list(guildId).total, 0)
     } finally {
       dir.remove()
     }

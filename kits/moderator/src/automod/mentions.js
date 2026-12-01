@@ -12,9 +12,19 @@ export function mentionIds(message) {
   if (roles && typeof roles.keys === 'function') {
     for (const id of roles.keys()) ids.add(`role:${id}`)
   }
-  const content = message?.content
+  const content = String(message?.content ?? '')
   addMatches(ids, content, /<@!?(\d{17,20})>/g, 'user')
   addMatches(ids, content, /<@&(\d{17,20})>/g, 'role')
+  let sawBroadcast = false
+  if (/@everyone\b/i.test(content)) {
+    ids.add('broadcast:everyone')
+    sawBroadcast = true
+  }
+  if (/@here\b/i.test(content)) {
+    ids.add('broadcast:here')
+    sawBroadcast = true
+  }
+  if (message?.mentions?.everyone && !sawBroadcast) ids.add('broadcast')
   return ids
 }
 

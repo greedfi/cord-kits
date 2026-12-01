@@ -2,6 +2,39 @@ import { maybeDm } from '../dm.js'
 import { writeCase } from '../record.js'
 import { cleanText } from '../text.js'
 import { applyMessageActions, automodPunishmentBlock, planPunishment } from './actions.js'
+import { exemptRolesConfigured } from './index.js'
+
+const UNKNOWN_MESSAGE = new Set([10008, 10003])
+
+async function loadMember(message) {
+  if (message.member) return message.member
+  if (typeof message.guild?.members?.fetch !== 'function') return null
+  return message.guild.members.fetch(message.author.id).catch(() => null)
+}
+
+export async function handleMessageUpdate(before, after, ctx) {
+  if (!after) return null
+  let message = after
+  if (message.partial || message.content == null || !message.author) {
+    if (typeof message.fetch !== 'function') return null
+    try {
+      message = await message.fetch()
+    } catch (error) {
+      if (UNKNOWN_MESSAGE.has(error?.code)) return null
+      console.error(`Could not load an edited message: ${error.message}`)
+      return null
+    }
+  }
+  if (!message?.guild || !message.author || message.author.bot || message.system) return null
+  if (
+    typeof before?.content === 'string'
+    && typeof message.content === 'string'
+    && before.content === message.content
+  ) {
+    return null
+  }
+  return handleAutoMod(message, { ...ctx, edited: true })
+}
 
 export async function handleAutoMod(message, {
   automod,
@@ -12,14 +45,13 @@ export async function handleAutoMod(message, {
   if (!message?.guild || !message.author || message.author.bot || message.system) return null
   if (!message.content) return null
   const settings = config.get().guilds?.[message.guild.id]
-  const result = automod.evaluate(message, settings, { edited })
+  let member = message.member ?? null
+  if (!member && exemptRolesConfigured(settings)) member = await loadMember(message)
+  const result = automod.evaluate(message, settings, { edited, member })
   if (!result) return null
   const me = message.guild.members?.me ?? await message.guild.members.fetchMe()
   const wantsPunishment = Boolean(result.combined.warn || result.combined.timeoutMinutes)
-  let member = message.member
-  if (!member && wantsPunishment && message.guild.members?.fetch) {
-    member = await message.guild.members.fetch(message.author.id).catch(() => null)
-  }
+  if (!member && wantsPunishment) member = await loadMember(message)
   const block = wantsPunishment
     ? automodPunishmentBlock({ member, me, ownerId: message.guild.ownerId })
     : null

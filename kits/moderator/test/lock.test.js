@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PermissionFlagsBits } from 'discord.js'
 import {
   LOCK_NAMES,
-  applyLockBits,
   captureOverwrite,
   createLockStore,
   lockOverwriteOptions,
@@ -22,16 +21,11 @@ describe('lock snapshots', () => {
     assert.equal(options.SendMessagesInThreads, false)
     assert.equal(Object.hasOwn(options, 'Administrator'), false)
     assert.deepEqual(LOCK_NAMES.includes('Administrator'), false)
+    assert.deepEqual(Object.keys(options), LOCK_NAMES)
     const snapshot = captureOverwrite({
       allow: { bitfield: PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages },
       deny: { bitfield: 0n },
     })
-    const locked = applyLockBits(snapshot)
-    assert.equal((BigInt(locked.allow) & PermissionFlagsBits.ViewChannel) === PermissionFlagsBits.ViewChannel, true)
-    assert.equal((BigInt(locked.allow) & PermissionFlagsBits.SendMessages) === 0n, true)
-    for (const name of LOCK_NAMES) {
-      assert.equal((BigInt(locked.deny) & PermissionFlagsBits[name]) === PermissionFlagsBits[name], true, name)
-    }
     const restored = restoreOverwriteOptions(snapshot)
     assert.equal(restored.ViewChannel, true)
     assert.equal(restored.SendMessages, true)
@@ -54,6 +48,26 @@ describe('lock snapshots', () => {
       again.remove('g', 'c')
       assert.equal(again.get('g', 'c'), null)
       assert.deepEqual(JSON.parse(readFileSync(filePath, 'utf8')), {})
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('a corrupt snapshot is renamed and the bad bytes are kept', () => {
+    const dir = tempDir()
+    try {
+      const filePath = dir.path('lock-snapshots.json')
+      writeFileSync(filePath, '{')
+      const store = createLockStore({ filePath })
+      assert.equal(existsSync(filePath), false)
+      assert.equal(store.get('g', 'c'), null)
+      const renamed = readdirSync(dir.dir).filter((name) => name.includes('.corrupt-'))
+      assert.equal(renamed.length, 1)
+      assert.equal(readFileSync(dir.path(renamed[0]), 'utf8'), '{')
+      store.save('g', 'c', { existed: false, allow: '0', deny: '0' })
+      const saved = JSON.parse(readFileSync(filePath, 'utf8'))
+      assert.equal(saved.g.c.existed, false)
+      assert.equal(readFileSync(dir.path(renamed[0]), 'utf8'), '{')
     } finally {
       dir.remove()
     }

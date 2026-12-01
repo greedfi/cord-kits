@@ -13,11 +13,6 @@ export const LOCK_NAMES = [
   'SendMessagesInThreads',
 ]
 
-export const LOCK_MASK = LOCK_NAMES.reduce(
-  (sum, name) => sum | PermissionFlagsBits[name],
-  0n,
-)
-
 export function lockOverwriteOptions() {
   return Object.fromEntries(LOCK_NAMES.map((name) => [name, false]))
 }
@@ -30,15 +25,6 @@ export function captureOverwrite(overwrite) {
     existed: true,
     allow: BigInt(allow).toString(),
     deny: BigInt(deny).toString(),
-  }
-}
-
-export function applyLockBits(snapshot) {
-  const allow = BigInt(snapshot.allow)
-  const deny = BigInt(snapshot.deny)
-  return {
-    allow: (allow & ~LOCK_MASK).toString(),
-    deny: (deny | LOCK_MASK).toString(),
   }
 }
 
@@ -66,11 +52,30 @@ function cleanSnapshot(entry) {
   }
 }
 
+function quarantineLockFile(filePath, fsImpl, reason) {
+  const dest = `${filePath}.corrupt-${Date.now()}`
+  try {
+    fsImpl.renameSync(filePath, dest)
+    console.error(`Lock snapshots ${filePath} are corrupt (${reason}). Renamed to ${dest} and starting with no locks.`)
+    return true
+  } catch (error) {
+    console.error(
+      `Lock snapshots ${filePath} are corrupt (${reason}). Left in place because rename failed: ${error.message}`,
+    )
+    return false
+  }
+}
+
 export function createLockStore({ filePath, fsImpl = fs } = {}) {
   const states = new Map()
+  let canPersist = true
   if (filePath) {
     const stored = readJson(filePath, fsImpl)
-    if (stored.ok && stored.value && typeof stored.value === 'object' && !Array.isArray(stored.value)) {
+    const usable = stored.ok && stored.value && typeof stored.value === 'object' && !Array.isArray(stored.value)
+    if (!stored.missing && !usable) {
+      const reason = stored.error?.message ?? 'file is not a JSON object'
+      canPersist = quarantineLockFile(filePath, fsImpl, reason)
+    } else if (usable) {
       for (const [guildId, channels] of Object.entries(stored.value)) {
         if (!channels || typeof channels !== 'object') continue
         const map = new Map()
@@ -80,13 +85,11 @@ export function createLockStore({ filePath, fsImpl = fs } = {}) {
         }
         if (map.size > 0) states.set(guildId, map)
       }
-    } else if (stored.ok) {
-      console.error('Ignoring lock snapshot: file is not a JSON object.')
     }
   }
 
   function persist() {
-    if (!filePath) return
+    if (!filePath || !canPersist) return
     const out = {}
     for (const [guildId, map] of states) {
       if (map.size === 0) continue

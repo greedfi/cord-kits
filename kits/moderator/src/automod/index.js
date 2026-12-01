@@ -1,3 +1,4 @@
+import { FILTER_KEYS } from '../settings.js'
 import { word } from './word.js'
 import { links } from './links.js'
 import { invites } from './invites.js'
@@ -17,15 +18,21 @@ export function createRuleList(spamRule = createSpamRule()) {
   ]
 }
 
-export function memberRoleIds(message) {
-  const cache = message.member?.roles?.cache
+export function memberRoleIds(message, member = message?.member) {
+  const cache = member?.roles?.cache
   if (!cache) return []
   if (typeof cache.keys === 'function') return [...cache.keys()].map(String)
   if (Array.isArray(cache)) return cache.map(String)
   return []
 }
 
-export function isExempt(message, roleIds = [], channelIds = []) {
+export function exemptRolesConfigured(settings) {
+  if (!settings) return false
+  if (settings.exemptRoleIds?.length) return true
+  return Object.values(FILTER_KEYS).some((key) => settings[key]?.exemptRoleIds?.length)
+}
+
+export function isExempt(message, roleIds = [], channelIds = [], member = message?.member) {
   const roles = roleIds ?? []
   const channels = channelIds ?? []
   const channelId = message.channelId ?? message.channel?.id
@@ -33,22 +40,23 @@ export function isExempt(message, roleIds = [], channelIds = []) {
   if (channelId && channels.includes(channelId)) return true
   if (parentId && channels.includes(parentId)) return true
   if (roles.length === 0) return false
-  const memberRoles = memberRoleIds(message)
+  const memberRoles = memberRoleIds(message, member)
   return roles.some((id) => memberRoles.includes(id))
 }
 
-export function evaluateMessage(message, settings, { edited = false, rules } = {}) {
+export function evaluateMessage(message, settings, { edited = false, rules, member } = {}) {
   if (!settings || !message || message.author?.bot || message.system) return null
   if (!message.content) return null
   if (!rules) throw new Error('Auto-mod rules are required.')
-  if (isExempt(message, settings.exemptRoleIds, settings.exemptChannelIds)) return null
+  const subject = member ?? message.member
+  if (isExempt(message, settings.exemptRoleIds, settings.exemptChannelIds, subject)) return null
   const list = rules
   const hits = []
   for (const rule of list) {
     if (edited && !rule.onEdit) continue
     const ruleConfig = settings[rule.key]
     if (!ruleConfig?.enabled) continue
-    if (isExempt(message, ruleConfig.exemptRoleIds, ruleConfig.exemptChannelIds)) continue
+    if (isExempt(message, ruleConfig.exemptRoleIds, ruleConfig.exemptChannelIds, subject)) continue
     const hit = rule.check(message, ruleConfig)
     if (!hit) continue
     hits.push({

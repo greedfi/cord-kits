@@ -162,4 +162,31 @@ describe('dispatch', () => {
       dir.remove()
     }
   })
+
+  test('unwarn refuses the owner and keeps the warning', async () => {
+    const dir = tempDir()
+    try {
+      const cases = createCaseStore({ filePath: dir.path('cases.json') })
+      cases.add({
+        guildId,
+        type: 'warn',
+        targetId: 'user',
+        moderatorId: 'mod',
+        reason: 'spam',
+        timestamp: 't',
+      })
+      const { interaction, order, replies } = harness({ commandName: 'unwarn', ownerIsTarget: true })
+      interaction.options.getBoolean = (name) => name === 'clear'
+      await execute(interaction, {
+        cases,
+        locks: {},
+        configStore: { get: () => ({ guilds: { [guildId]: defaultGuildSettings() } }) },
+      })
+      assert.equal(replies[0], MODERATION_BLOCK_REASON.owner)
+      assert.equal(cases.warnings(guildId, 'user').length, 1)
+      assert.deepEqual(order, [])
+    } finally {
+      dir.remove()
+    }
+  })
 })

@@ -29,7 +29,7 @@ Each auto-mod rule is one file under `src/automod/`. The runner calls `(message,
 
 Turn on **Message Content Intent** and **Server Members Intent** in the Developer Portal or the filters and join hold will not see message text or new members.
 
-Edits are checked when the previous message content is cached. Joins that happen while the bot is offline are not counted and are not held retroactively.
+Edits are checked even when the message was not in the cache: the bot asks Discord for the new text and skips the edit only when that text did not change. A deleted message is ignored. Joins that happen while the bot is offline are not counted and are not held retroactively.
 
 ## Permissions
 
@@ -91,7 +91,7 @@ Every staff or auto-mod action that punishes or reverses gets a per-guild case i
 
 ### Migrating `data/warnings.json`
 
-On first start, if `data/cases.json` does not exist and `data/warnings.json` does, each warning is copied into `data/cases.json` as a `warn` case. The original ids are kept, and the next case id continues after the highest one. The old file is left on disk and is not read again once `data/cases.json` exists. Both paths are gitignored, along with `data/raid-snapshots.json` and `data/lock-snapshots.json`.
+On first start, if `data/cases.json` does not exist and `data/warnings.json` does, each warning is copied into `data/cases.json` as a `warn` case. The original ids are kept, and the next case id continues after the highest one. The old file is left on disk and is not read again once `data/cases.json` exists. If `data/cases.json` is corrupt, the process stops and does not replace it. If only `data/warnings.json` is corrupt, the bot logs that, starts with no cases, and does not delete the file. Both paths are gitignored, along with `data/raid-snapshots.json` and `data/lock-snapshots.json`.
 
 ## Auto-mod
 
@@ -102,8 +102,8 @@ All six rules default to off. Each rule has `enabled`, `actions` (`delete`, `war
 | `word` | The existing whole-word or contains list, case-insensitive. |
 | `links` | The existing allowlist or blocklist, including subdomain matching. |
 | `invites` | `discord.gg` and `discord.com` / `discordapp.com` `/invite/` links, even when the link rule is off. |
-| `spam` | 5 messages in 5 seconds from one member in one channel. In-memory only. |
-| `mentions` | More than 5 unique user or role mentions in one message. |
+| `spam` | 5 messages in 5 seconds from one member in one channel. In-memory only. Idle counters are dropped after the window. |
+| `mentions` | More than 5 unique user mentions, role mentions, `@everyone`, or `@here`. |
 | `caps` | A message of at least 8 characters whose letters are at least 70% uppercase. |
 
 If several rules hit one message, the bot deletes once, stores at most one warn, applies the longest timeout, and records every rule that fired.
@@ -114,7 +114,7 @@ Edit `actions` in `config.json`. `/settings filter` only turns a rule on or off 
 
 `/raid on` writes `raidMode.enabled` and applies slowmode on `channelIds`, the same as before. Snapshots live in `data/raid-snapshots.json`. Turning raid mode off restores those slowmodes. Set `channelIds` and `joinHold` before the join guard is useful. `/slowmode` sets native slowmode on one channel and does not turn raid mode on. While raid mode is on for a channel, turning raid mode off still restores the pre-raid slowmode.
 
-`/lock` denies `@everyone` Send Messages, Add Reactions, and thread create / send on a text channel. The previous overwrite is stored in `data/lock-snapshots.json` and restored by `/unlock` or re-applied on startup. Lock never uses Administrator.
+`/lock` denies `@everyone` Send Messages, Add Reactions, and thread create / send on a text channel. The previous overwrite is stored in `data/lock-snapshots.json` and restored by `/unlock` or re-applied on startup. Lock never uses Administrator. A corrupt lock snapshot is renamed to `lock-snapshots.json.corrupt-<time>` and the bot starts with no locks rather than overwriting the bad file.
 
 `joinGuard` defaults to off. When it is on, N joins inside the window (default 10 joins in 30 seconds) turns raid mode on the same way `/raid on` does and writes a case. The counter is in memory. Joins during downtime are not replayed. `/raid off` still turns raid mode off.
 
@@ -162,7 +162,7 @@ Warnings move from `data/warnings.json` to `data/cases.json` as described above.
 
 `Dockerfile` uses `node:20-slim` and runs as the `node` user. `railway.json` sets `restartPolicyType` to `ALWAYS`.
 
-Point the Railway service root at `kits/moderator`. Set `DISCORD_BOT_TOKEN` and `CLIENT_ID`. Provide `config.json` at `/app/config.json` or `CONFIG_PATH`. The file is gitignored, so a git deploy does not include it. The `node` user must be able to write `config.json` for `/raid` and `/settings`, and write `DATA_DIR` (default `data/`) for cases, lock snapshots, and raid snapshots.
+Point the Railway service root at `kits/moderator`. Set `DISCORD_BOT_TOKEN` and `CLIENT_ID`. Provide `config.json` at `/app/config.json` or `CONFIG_PATH`. The file is gitignored, so a git deploy does not include it. The `node` user must be able to write `config.json` for `/raid` and `/settings`, and write `DATA_DIR` (default `data/`) for cases, lock snapshots, and raid snapshots. Do not point two bot processes at the same `DATA_DIR`.
 
 ## Not in this kit
 

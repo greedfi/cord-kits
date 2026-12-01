@@ -59,4 +59,30 @@ describe('moderator commands', () => {
     assert.equal(unbanUser.min_length, 17)
     assert.equal(unbanUser.max_length, 20)
   })
+
+  test('stays inside Discord command payload limits', () => {
+    const commands = commandData()
+    assert.ok(commands.length <= 100)
+    for (const command of commands) assertCommandNode(command, command.name)
+  })
 })
+
+function assertCommandNode(node, label) {
+  assert.ok(node.name.length >= 1 && node.name.length <= 32, label)
+  assert.match(node.name, /^[\w-]{1,32}$/, label)
+  if (node.description != null) {
+    assert.ok(node.description.length >= 1 && node.description.length <= 100, `${label} description`)
+  }
+  const options = node.options ?? []
+  assert.ok(options.length <= 25, `${label} options`)
+  const subcommands = options.filter((option) => option.type === 1 || option.type === 2)
+  assert.ok(subcommands.length <= 25, `${label} subcommands`)
+  for (const option of options) {
+    const choices = option.choices ?? []
+    assert.ok(choices.length <= 25, `${label} ${option.name} choices`)
+    for (const choice of choices) {
+      assert.ok(choice.name.length >= 1 && choice.name.length <= 100, choice.name)
+    }
+    assertCommandNode(option, `${label} ${option.name}`)
+  }
+}

@@ -144,7 +144,12 @@
           "required": ["enabled", "maxMentions", "actions", "timeoutMinutes", "exemptRoleIds", "exemptChannelIds"],
           "properties": {
             "enabled": { "type": "boolean" },
-            "maxMentions": { "type": "integer", "minimum": 1, "maximum": 50 },
+            "maxMentions": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "description": "More than this many unique user mentions, role mentions, @everyone, or @here."
+            },
             "actions": { "$ref": "#/definitions/actions" },
             "timeoutMinutes": { "$ref": "#/definitions/timeoutMinutes" },
             "exemptRoleIds": { "$ref": "#/definitions/exemptRoles" },

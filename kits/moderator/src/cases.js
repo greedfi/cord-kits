@@ -168,11 +168,26 @@ export function createCaseStore({ filePath, warningsPath, fsImpl = fs } = {}) {
   const existing = readJson(filePath, fsImpl)
   if (existing.ok) {
     data = assertStore(existing.value, filePath)
+  } else if (!existing.missing) {
+    throw new Error(
+      `Case store ${filePath} is corrupt (${existing.error?.message ?? 'unreadable'}). It was not changed.`,
+    )
   } else if (warningsPath) {
     const warnings = readJson(warningsPath, fsImpl)
     if (warnings.ok) {
-      data = migrateWarnings(warnings.value)
-      writeJsonAtomic(filePath, data, fsImpl)
+      try {
+        data = migrateWarnings(warnings.value)
+        writeJsonAtomic(filePath, data, fsImpl)
+      } catch (error) {
+        console.error(
+          `Warning store ${warningsPath} is corrupt (${error.message}). Starting with no cases. The file was left in place.`,
+        )
+        data = {}
+      }
+    } else if (!warnings.missing) {
+      console.error(
+        `Warning store ${warningsPath} is corrupt (${warnings.error?.message ?? 'unreadable'}). Starting with no cases. The file was left in place.`,
+      )
     }
   }
 
