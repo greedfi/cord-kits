@@ -1,14 +1,23 @@
 import { PermissionFlagsBits } from 'discord.js'
+import {
+  channelPermissionGuidance,
+  explainDiscordError,
+  formatPermissionList,
+  missingPermissionNames,
+  roleLabel,
+} from './access.js'
 import { botMember, optionalReason, settingsFor } from './command-support.js'
 import {
   ROLE_OVERWRITE,
   captureOverwrite,
-  lockOverwriteOptions,
-  restoreOverwriteOptions,
+  selectLockDenies,
+  selectUnlockOptions,
 } from './lock.js'
 import { selectPurgeMessages } from './purge.js'
-import { writeCase } from './record.js'
+import { appendLog, writeCase } from './record.js'
 import { setRaidEnabled } from './settings.js'
+
+const LOCK_REQUIRED = ['ViewChannel', 'SendMessages', 'ManageRoles']
 
 async function managedChannel(interaction, { text = false, slowmode = false } = {}) {
   const channel = interaction.options.getChannel('channel') ?? interaction.channel
@@ -23,10 +32,40 @@ async function managedChannel(interaction, { text = false, slowmode = false } = 
   }
   const bot = await botMember(interaction.guild)
   const permissions = channel.permissionsFor?.(bot)
+  const action = slowmode ? 'set slowmode' : 'lock it'
   if (!permissions?.has(PermissionFlagsBits.ManageChannels)) {
-    return { error: 'I need Manage Channels in that channel.' }
+    return {
+      error: channelPermissionGuidance({
+        channel,
+        member: bot,
+        missing: ['ManageChannels'],
+        action,
+      }),
+    }
   }
-  return { channel }
+  return { channel, bot, permissions }
+}
+
+function lockAccessError(channel, bot, permissions, action) {
+  const missing = missingPermissionNames(permissions, LOCK_REQUIRED)
+  if (missing.length === 0) return null
+  return channelPermissionGuidance({ channel, member: bot, missing, action })
+}
+
+async function discordCall(work, context) {
+  try {
+    await work()
+    return null
+  } catch (error) {
+    const text = explainDiscordError(error, context)
+    if (text) return text
+    throw error
+  }
+}
+
+function skippedNote(bot, skipped) {
+  if (skipped.length === 0) return ''
+  return ` Skipped ${formatPermissionList(skipped)} because ${roleLabel(bot)} doesn't have them here.`
 }
 
 function raidReply(settings, enabled) {
@@ -86,46 +125,55 @@ async function purge(interaction, ctx) {
 async function lock(interaction, ctx) {
   const picked = await managedChannel(interaction, { text: true })
   if (picked.error) return picked.error
-  const { channel } = picked
+  const { channel, bot, permissions } = picked
+  const blocked = lockAccessError(channel, bot, permissions, 'lock it')
+  if (blocked) return blocked
   const reason = optionalReason(interaction, 'Channel locked.')
   const prior = ctx.locks.get(interaction.guild.id, channel.id)
-  if (!prior) {
-    const snapshot = captureOverwrite(channel.permissionOverwrites.cache.get(interaction.guild.id))
-    ctx.locks.save(interaction.guild.id, channel.id, snapshot)
-  }
-  await channel.permissionOverwrites.edit(interaction.guild.id, lockOverwriteOptions(), {
-    type: ROLE_OVERWRITE,
-    reason,
-  })
+  const snapshot = prior ?? captureOverwrite(channel.permissionOverwrites.cache.get(interaction.guild.id))
+  const { options, skipped } = selectLockDenies((bit) => permissions.has(bit))
+  const failed = await discordCall(
+    () => channel.permissionOverwrites.edit(interaction.guild.id, options, { type: ROLE_OVERWRITE, reason }),
+    { channel, member: bot, missing: ['ManageRoles', 'ManageChannels', 'SendMessages'], action: 'lock it' },
+  )
+  if (failed) return failed
+  if (!prior) ctx.locks.save(interaction.guild.id, channel.id, snapshot)
+  const note = skippedNote(bot, skipped)
   if (prior) {
-    return `That channel is already locked. I applied the lock again without changing the saved overwrite.`
+    return `That channel is already locked. I applied the lock again without changing the saved overwrite.${note}`
   }
   const entry = await writeCase(ctx.cases, interaction.guild, settingsFor(ctx, interaction.guild.id), {
     type: 'lock',
     moderatorId: interaction.user.id,
     moderatorTag: interaction.user.tag,
     reason,
-    extras: { channelId: channel.id },
+    extras: { channelId: channel.id, skipped },
   })
-  return `Locked <#${channel.id}>. Case #${entry.id}.`
+  return appendLog(`Locked <#${channel.id}>. Case #${entry.id}.${note}`, entry)
 }
 
 async function unlock(interaction, ctx) {
   const picked = await managedChannel(interaction, { text: true })
   if (picked.error) return picked.error
-  const { channel } = picked
+  const { channel, bot, permissions } = picked
+  const blocked = lockAccessError(channel, bot, permissions, 'unlock it')
+  if (blocked) return blocked
   const snapshot = ctx.locks.get(interaction.guild.id, channel.id)
   if (!snapshot) return 'That channel is not locked.'
   const reason = optionalReason(interaction, 'Channel unlocked.')
-  if (!snapshot.existed) {
-    await channel.permissionOverwrites.delete(interaction.guild.id, reason)
-  } else {
-    await channel.permissionOverwrites.edit(
-      interaction.guild.id,
-      restoreOverwriteOptions(snapshot),
-      { type: ROLE_OVERWRITE, reason },
-    )
-  }
+  const has = (bit) => permissions.has(bit)
+  const failed = await discordCall(
+    () => {
+      if (!snapshot.existed) return channel.permissionOverwrites.delete(interaction.guild.id, reason)
+      return channel.permissionOverwrites.edit(
+        interaction.guild.id,
+        selectUnlockOptions(snapshot, has),
+        { type: ROLE_OVERWRITE, reason },
+      )
+    },
+    { channel, member: bot, missing: ['ManageRoles', 'ManageChannels'], action: 'unlock it' },
+  )
+  if (failed) return failed
   ctx.locks.remove(interaction.guild.id, channel.id)
   const entry = await writeCase(ctx.cases, interaction.guild, settingsFor(ctx, interaction.guild.id), {
     type: 'unlock',
@@ -134,16 +182,20 @@ async function unlock(interaction, ctx) {
     reason,
     extras: { channelId: channel.id },
   })
-  return `Unlocked <#${channel.id}>. Case #${entry.id}.`
+  return appendLog(`Unlocked <#${channel.id}>. Case #${entry.id}.`, entry)
 }
 
 async function slowmode(interaction, ctx) {
   const seconds = interaction.options.getInteger('seconds', true)
   const picked = await managedChannel(interaction, { slowmode: true })
   if (picked.error) return picked.error
-  const { channel } = picked
+  const { channel, bot } = picked
   const reason = optionalReason(interaction, `Slowmode set to ${seconds}s.`)
-  await channel.setRateLimitPerUser(seconds, reason)
+  const failed = await discordCall(
+    () => channel.setRateLimitPerUser(seconds, reason),
+    { channel, member: bot, missing: ['ManageChannels', 'SendMessages'], action: 'set slowmode' },
+  )
+  if (failed) return failed
   const entry = await writeCase(ctx.cases, interaction.guild, settingsFor(ctx, interaction.guild.id), {
     type: 'slowmode',
     moderatorId: interaction.user.id,
@@ -151,7 +203,7 @@ async function slowmode(interaction, ctx) {
     reason,
     extras: { channelId: channel.id, slowmodeSeconds: seconds },
   })
-  return `Slowmode in <#${channel.id}> is ${seconds}s. Case #${entry.id}.`
+  return appendLog(`Slowmode in <#${channel.id}> is ${seconds}s. Case #${entry.id}.`, entry)
 }
 
 async function raid(interaction, ctx) {

@@ -16,7 +16,7 @@
   "dependencies": {
     "@discordjs/voice": "0.19.2",
     "ajv": "^8.17.1",
-    "discord.js": "^14.28.0",
+    "discord.js": "^14.28.1",
     "libsodium-wrappers": "^0.7.15",
     "opusscript": "0.0.8"
   },

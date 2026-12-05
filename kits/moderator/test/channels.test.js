@@ -114,4 +114,109 @@ describe('channel commands', () => {
       dir.remove()
     }
   })
+
+  test('lock denies only bits the bot holds and unlock restores that snapshot', async () => {
+    const dir = tempDir()
+    try {
+      const edits = []
+      const held = new Set([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ManageRoles,
+        PermissionFlagsBits.ManageChannels,
+      ])
+      const channel = {
+        id: channelId,
+        name: 'general',
+        isDMBased: () => false,
+        isThread: () => false,
+        isTextBased: () => true,
+        permissionOverwrites: {
+          cache: new Map([[
+            guildId,
+            { allow: { bitfield: PermissionFlagsBits.ViewChannel }, deny: { bitfield: 0n } },
+          ]]),
+          edit: async (_id, options) => edits.push(options),
+        },
+        permissionsFor: () => ({ has: (bit) => held.has(bit) }),
+      }
+      const cases = createCaseStore({ filePath: dir.path('cases.json') })
+      const locks = createLockStore({ filePath: dir.path('locks.json') })
+      const ctx = {
+        cases,
+        locks,
+        configStore: { get: () => ({ guilds: { [guildId]: defaultGuildSettings() } }) },
+      }
+      const reply = await handlers.lock(interactionFor(channel, { commandName: 'lock' }), ctx)
+      assert.deepEqual(Object.keys(edits[0]), ['SendMessages'])
+      assert.equal(edits[0].SendMessages, false)
+      assert.match(reply, /Skipped Add Reactions, Create Public Threads, Create Private Threads, and Send Messages in Threads/)
+      const unlocked = await handlers.unlock(interactionFor(channel, { commandName: 'unlock' }), ctx)
+      assert.match(unlocked, /Unlocked/)
+      assert.equal(edits.at(-1).SendMessages, null)
+      assert.equal(edits.at(-1).ViewChannel, true)
+      assert.equal(Object.hasOwn(edits.at(-1), 'AddReactions'), false)
+      assert.equal(locks.get(guildId, channelId), null)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('lock refuses when Manage Roles is missing and does not save a snapshot', async () => {
+    const dir = tempDir()
+    try {
+      const edits = []
+      const held = new Set([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.ManageChannels,
+      ])
+      const channel = {
+        id: channelId,
+        name: 'general',
+        isDMBased: () => false,
+        isThread: () => false,
+        isTextBased: () => true,
+        permissionOverwrites: { cache: new Map(), edit: async (_id, options) => edits.push(options) },
+        permissionsFor: () => ({ has: (bit) => held.has(bit) }),
+      }
+      const locks = createLockStore({ filePath: dir.path('locks.json') })
+      const reply = await handlers.lock(interactionFor(channel, { commandName: 'lock' }), {
+        cases: createCaseStore({ filePath: dir.path('cases.json') }),
+        locks,
+        configStore: { get: () => ({ guilds: {} }) },
+      })
+      assert.equal(reply, 'I need Manage Roles in #general to lock it.')
+      assert.equal(edits.length, 0)
+      assert.equal(locks.get(guildId, channelId), null)
+    } finally {
+      dir.remove()
+    }
+  })
+
+  test('slowmode explains a missing-permissions error', async () => {
+    const dir = tempDir()
+    try {
+      const channel = {
+        id: channelId,
+        name: 'general',
+        isDMBased: () => false,
+        isThread: () => false,
+        setRateLimitPerUser: async () => {
+          const error = new Error('Missing Permissions')
+          error.code = 50013
+          throw error
+        },
+        permissionsFor: () => ({ has: () => true }),
+      }
+      const reply = await handlers.slowmode(interactionFor(channel, { commandName: 'slowmode' }), {
+        cases: createCaseStore({ filePath: dir.path('cases.json') }),
+        locks: createLockStore({}),
+        configStore: { get: () => ({ guilds: { [guildId]: defaultGuildSettings() } }) },
+      })
+      assert.match(reply, /I need Manage Channels and Send Messages in #general to set slowmode/)
+    } finally {
+      dir.remove()
+    }
+  })
 })

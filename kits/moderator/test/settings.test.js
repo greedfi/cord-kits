@@ -99,4 +99,41 @@ describe('settings mutations', () => {
       dir.remove()
     }
   })
+
+  test('modlog refuses a channel the bot cannot post in', async () => {
+    const { dir, store } = openStore()
+    try {
+      const before = store.get().guilds[guildId].modLogChannelId
+      const channel = {
+        id: '555555555555555555',
+        name: 'logs',
+        permissionsFor: () => ({ has: () => false }),
+      }
+      const interaction = {
+        guild: {
+          id: guildId,
+          members: { me: { id: 'bot', roles: { highest: { name: 'ModBot' } } } },
+          channels: { cache: new Map() },
+        },
+        user: { id: 'mod', tag: 'Mod#0001' },
+        options: {
+          getSubcommand: () => 'modlog',
+          getBoolean: () => false,
+          getString: () => null,
+          getInteger: () => null,
+          getChannel: () => channel,
+          getRole: () => null,
+        },
+      }
+      const reply = await handlers.settings(interaction, { configStore: store })
+      assert.equal(
+        reply,
+        "I can't see or post in #logs. Give ModBot View Channel, Send Messages, and Embed Links there.",
+      )
+      assert.equal(store.get().guilds[guildId].modLogChannelId, before)
+    } finally {
+      store.close()
+      dir.remove()
+    }
+  })
 })

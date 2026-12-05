@@ -33,7 +33,7 @@ Edits are checked even when the message was not in the cache: the bot asks Disco
 
 ## Permissions
 
-The default invite is the previous set plus Embed Links (`16384`): **1099780156438**. Administrator is not included. Manage Guild is not included. Owners can still turn on Discord’s own AutoMod in Server Settings. This bot does not sync native AutoMod rules.
+The default invite is **1477737278550**. That is the previous set, plus Embed Links, Add Reactions, Create Public Threads, Create Private Threads, and Send Messages in Threads, so `/lock` can deny those on `@everyone`. Administrator is not included. Manage Guild is not included. Owners can still turn on Discord’s own AutoMod in Server Settings. This bot does not sync native AutoMod rules.
 
 | Feature | Bot needs | Command default (user) |
 | --- | --- | --- |
@@ -43,14 +43,14 @@ The default invite is the previous set plus Embed Links (`16384`): **10997801564
 | `/timeout`, `/untimeout`, join-hold timeout | Moderate Members | Moderate Members |
 | `/kick` | Kick Members | Kick Members |
 | `/ban`, `/unban` | Ban Members | Ban Members |
-| `/lock`, `/unlock`, `/slowmode`, raid slowmode | Manage Channels | Manage Channels for lock and slowmode. `/raid` stays Moderate Members so mods can toggle a raid that is already configured |
+| `/lock`, `/unlock`, `/slowmode`, raid slowmode | Manage Channels, Manage Roles, View Channel, Send Messages. Lock also uses Add Reactions and the thread permissions when the bot has them in that channel | Manage Channels for lock and slowmode. `/raid` stays Moderate Members so mods can toggle a raid that is already configured |
 | Raid role hold | Manage Roles | — |
 | `/settings` | Write `config.json` | Manage Guild |
 
 Invite URL template:
 
 ```
-https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applications.commands&permissions=1099780156438
+https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applications.commands&permissions=1477737278550
 ```
 
 Commands are disabled in DMs. `/warn`, `/unwarn`, timeout, kick, ban, and auto-mod warn / timeout all use the same hierarchy check. The bot refuses to act on itself, the server owner, or anyone whose highest role is at or above the bot or the acting moderator. The server owner may act on members below the bot. A blocked auto-mod warn or timeout still deletes the message when the rule asked for a delete.

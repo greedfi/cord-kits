@@ -12,7 +12,7 @@ export async function writeCase(cases, guild, settings, input) {
     timestamp: input.timestamp,
     extras,
   })
-  await sendModLog(guild, settings, {
+  const logNote = await sendModLog(guild, settings, {
     caseId: entry.id,
     action: input.action ?? entry.type,
     targetId: entry.targetId,
@@ -24,5 +24,10 @@ export async function writeCase(cases, guild, settings, input) {
     extras: entry.extras,
     dmFailed: Boolean(input.dmFailed),
   })
-  return entry
+  return logNote ? { ...entry, logNote } : entry
+}
+
+export function appendLog(text, entry) {
+  if (!entry?.logNote) return text
+  return `${text} ${entry.logNote}`
 }

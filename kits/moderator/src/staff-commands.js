@@ -10,7 +10,7 @@ import {
 } from './command-support.js'
 import { formatCase, formatCaseList, formatWarnings } from './cases.js'
 import { dmNote, maybeDm } from './dm.js'
-import { writeCase } from './record.js'
+import { appendLog, writeCase } from './record.js'
 
 async function prepareMember(interaction, permission) {
   const user = interaction.options.getUser('user', true)
@@ -38,7 +38,7 @@ async function record(interaction, ctx, input) {
 }
 
 function done(text, entry, dm) {
-  return `${text} Case #${entry.id}.${dmNote(dm)}`
+  return appendLog(`${text} Case #${entry.id}.${dmNote(dm)}`, entry)
 }
 
 async function warn(interaction, ctx) {

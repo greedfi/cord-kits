@@ -14,7 +14,28 @@ export const LOCK_NAMES = [
 ]
 
 export function lockOverwriteOptions() {
-  return Object.fromEntries(LOCK_NAMES.map((name) => [name, false]))
+  return selectLockDenies(() => true).options
+}
+
+export function selectLockDenies(has) {
+  const options = {}
+  const skipped = []
+  for (const name of LOCK_NAMES) {
+    if (has(PermissionFlagsBits[name])) options[name] = false
+    else skipped.push(name)
+  }
+  return { options, skipped }
+}
+
+export function selectUnlockOptions(snapshot, has) {
+  const full = restoreOverwriteOptions(snapshot)
+  const options = {}
+  for (const [name, value] of Object.entries(full)) {
+    const bit = PermissionFlagsBits[name]
+    if (typeof bit !== 'bigint' || !has(bit)) continue
+    options[name] = value
+  }
+  return options
 }
 
 export function captureOverwrite(overwrite) {
@@ -141,7 +162,14 @@ export async function reapplyLocks(client, store) {
         console.error(`Lock restore: channel ${channelId} is not available.`)
         continue
       }
-      await channel.permissionOverwrites.edit(guild.id, lockOverwriteOptions(), {
+      const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null)
+      const permissions = me ? channel.permissionsFor(me) : null
+      if (!permissions?.has(PermissionFlagsBits.SendMessages)) {
+        console.error(`Lock restore: I need Send Messages in channel ${channelId}.`)
+        continue
+      }
+      const { options } = selectLockDenies((bit) => permissions.has(bit))
+      await channel.permissionOverwrites.edit(guild.id, options, {
         type: ROLE_OVERWRITE,
         reason: 'Restore channel lock',
       }).catch((error) => {

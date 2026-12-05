@@ -1,3 +1,4 @@
+import { explainDiscordError } from './access.js'
 import { cleanText } from './text.js'
 
 const COLORS = {
@@ -92,12 +93,28 @@ export async function sendModLog(guild, settings, entry) {
     console.error(`Mod log channel ${channelId} is not a text channel.`)
     return
   }
+  const context = {
+    channel,
+    member: guild.members?.me,
+    missing: ['ViewChannel', 'SendMessages', 'EmbedLinks'],
+  }
   try {
     await channel.send({ embeds: [buildLogEmbed(entry)] })
+    return null
   } catch (error) {
+    const denied = explainDiscordError(error, context)
+    if (denied) {
+      console.error(denied)
+      return denied
+    }
     console.error(`Mod log embed failed: ${error.message}`)
-    await channel.send(buildLogText(entry)).catch((textError) => {
-      console.error(`Mod log failed: ${textError.message}`)
-    })
+    try {
+      await channel.send(buildLogText(entry))
+      return null
+    } catch (textError) {
+      const textDenied = explainDiscordError(textError, context)
+      console.error(textDenied ?? `Mod log failed: ${textError.message}`)
+      return textDenied
+    }
   }
 }

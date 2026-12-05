@@ -1,5 +1,6 @@
+import { channelPermissionGuidance, missingPermissionNames } from './access.js'
+import { botMember, settingsFor } from './command-support.js'
 import { sendModLog } from './log.js'
-import { settingsFor } from './command-support.js'
 import {
   defaultGuildSettings,
   describeSettings,
@@ -96,12 +97,26 @@ function changeFor(interaction) {
   return { error: 'Unknown settings command.' }
 }
 
+async function modlogChannelProblem(interaction) {
+  if (interaction.options.getSubcommand(true) !== 'modlog') return null
+  if (interaction.options.getBoolean('clear')) return null
+  const channel = interaction.options.getChannel('channel')
+  if (!channel) return null
+  const bot = await botMember(interaction.guild)
+  const permissions = channel.permissionsFor?.(bot)
+  const missing = missingPermissionNames(permissions, ['ViewChannel', 'SendMessages', 'EmbedLinks'])
+  if (missing.length === 0) return null
+  return channelPermissionGuidance({ channel, member: bot, missing })
+}
+
 async function settings(interaction, ctx) {
   if (interaction.options.getSubcommand(true) === 'view') {
     const saved = settingsFor(ctx, interaction.guild.id)
     if (!saved) return `No saved settings for this server.\n${describeSettings(defaultGuildSettings())}`
     return describeSettings(saved)
   }
+  const blocked = await modlogChannelProblem(interaction)
+  if (blocked) return blocked
   const change = changeFor(interaction)
   if (change.error) return change.error
   const before = settingsFor(ctx, interaction.guild.id)
@@ -112,14 +127,14 @@ async function settings(interaction, ctx) {
     return error.message
   }
   const after = updated.config.guilds[interaction.guild.id]
-  await sendModLog(interaction.guild, after.modLogChannelId ? after : before, {
+  const logNote = await sendModLog(interaction.guild, after.modLogChannelId ? after : before, {
     action: 'settings',
     moderatorId: interaction.user.id,
     moderatorTag: interaction.user.tag,
     reason: change.summary,
     timestamp: new Date().toISOString(),
   })
-  return change.summary
+  return logNote ? `${change.summary} ${logNote}` : change.summary
 }
 
 export const settingsHandlers = { settings }

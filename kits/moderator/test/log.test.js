@@ -44,4 +44,23 @@ describe('mod log', () => {
     await sendModLog(guild, { modLogChannelId: null }, entry)
     assert.equal(sent.length, 2)
   })
+
+  test('a missing-access error names the channel and the log permissions', async () => {
+    const channel = {
+      name: 'mod-log',
+      isTextBased: () => true,
+      async send() {
+        const error = new Error('Missing Access')
+        error.code = 50001
+        throw error
+      },
+    }
+    const note = await sendModLog({
+      channels: { cache: new Map([['222222222222222222', channel]]), fetch: async () => null },
+    }, { modLogChannelId: '222222222222222222' }, entry)
+    assert.equal(
+      note,
+      "I can't see or post in #mod-log. Give my role View Channel, Send Messages, and Embed Links there.",
+    )
+  })
 })
