@@ -11,11 +11,30 @@ describe('moderator permissions', () => {
       expected |= PermissionFlagsBits[name]
     }
     assert.equal(BOT_PERMISSIONS, expected)
-    assert.equal(BOT_PERMISSIONS, 1099780140054n)
+    assert.equal(BOT_PERMISSIONS, 1477737278550n)
+    assert.equal(
+      BOT_PERMISSIONS,
+      1099780156438n
+        | PermissionFlagsBits.AddReactions
+        | PermissionFlagsBits.CreatePublicThreads
+        | PermissionFlagsBits.CreatePrivateThreads
+        | PermissionFlagsBits.SendMessagesInThreads,
+    )
+    assert.equal(BOT_PERMISSIONS, 1099780140054n + PermissionFlagsBits.EmbedLinks
+      | PermissionFlagsBits.AddReactions
+      | PermissionFlagsBits.CreatePublicThreads
+      | PermissionFlagsBits.CreatePrivateThreads
+      | PermissionFlagsBits.SendMessagesInThreads)
+    assert.equal(PermissionFlagsBits.EmbedLinks, 16384n)
     assert.equal((BOT_PERMISSIONS & PermissionFlagsBits.Administrator) === 0n, true)
+    assert.equal((BOT_PERMISSIONS & PermissionFlagsBits.ManageGuild) === 0n, true)
+    assert.equal((BOT_PERMISSIONS & PermissionFlagsBits.EmbedLinks) === PermissionFlagsBits.EmbedLinks, true)
+    assert.equal(BOT_PERMISSION_NAMES.includes('Administrator'), false)
+    assert.equal(BOT_PERMISSION_NAMES.includes('ManageGuild'), false)
+    assert.equal(BOT_PERMISSION_NAMES.includes('EmbedLinks'), true)
     assert.equal(
       inviteUrl('<CLIENT_ID>'),
-      'https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applications.commands&permissions=1099780140054',
+      'https://discord.com/oauth2/authorize?client_id=<CLIENT_ID>&scope=bot%20applications.commands&permissions=1477737278550',
     )
   })
 
@@ -29,5 +48,14 @@ describe('moderator permissions', () => {
       assert.match(readme, new RegExp(intent))
       assert.match(root, new RegExp(intent))
     }
+    assert.match(readme, /1477737278550/)
+    assert.match(root, /1477737278550/)
+    assert.doesNotMatch(readme, /1099780140054/)
+    assert.doesNotMatch(root, /1099780140054/)
+    assert.match(readme, /starting point/i)
+    assert.match(readme, /Customize or add a rule/)
+    assert.match(readme, /warnings\.json/)
+    assert.match(readme, /cases\.json/)
+    assert.match(readme, /Manage Guild is not included/)
   })
 })

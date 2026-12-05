@@ -1,32 +1,30 @@
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-  Client,
-  Events,
-  GatewayIntentBits,
-  PermissionFlagsBits,
-} from 'discord.js'
+import { Client, Events, GatewayIntentBits, Partials } from 'discord.js'
+import { handleAutoMod, handleMessageUpdate } from './automod/run.js'
+import { createAutomod } from './automod/index.js'
+import { createCaseStore } from './cases.js'
 import { configFilePath, createConfigStore, createLogger, loadSchema } from './config.js'
 import { execute } from './dispatch.js'
 import { isDirectRun, loadEnv, redact, requireEnv } from './env.js'
-import { messageViolation } from './filters.js'
+import { createJoinWindow } from './join-guard.js'
+import { onMemberJoin } from './joins.js'
+import { createLockStore, reapplyLocks } from './lock.js'
+import { dataFile } from './paths.js'
 import { inviteUrl } from './permissions.js'
-import { createRaidSync, desiredSlowmodes, joinHoldAction } from './raid.js'
-import { cleanText } from './text.js'
-import { createWarningStore } from './warnings.js'
+import { createRaidSync, desiredSlowmodes } from './raid.js'
 
 const kitRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-async function sendLog(guild, settings, text) {
-  const channelId = settings?.modLogChannelId
-  if (!channelId) return
-  const channel = guild.channels.cache.get(channelId)
-    ?? await guild.channels.fetch(channelId).catch(() => null)
-  if (!channel?.isTextBased?.()) return
-  await channel.send(cleanText(text, 1900)).catch((error) => {
-    console.error(`Mod log failed: ${error.message}`)
-  })
+export const clientOptions = {
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMembers,
+  ],
+  partials: [Partials.Message, Partials.Channel],
 }
 
 async function setSlowmode(guild, channelId, seconds) {
@@ -53,18 +51,17 @@ export async function main() {
     schema: loadSchema(path.join(kitRoot, 'config.schema.json')),
     logger: createLogger(),
   })
-  const warnings = createWarningStore(path.join(process.cwd(), 'data', 'warnings.json'))
-  const raid = createRaidSync({ filePath: path.join(process.cwd(), 'data', 'raid-snapshots.json') })
+  const cases = createCaseStore({
+    filePath: dataFile('cases.json'),
+    warningsPath: dataFile('warnings.json'),
+  })
+  const locks = createLockStore({ filePath: dataFile('lock-snapshots.json') })
+  const raid = createRaidSync({ filePath: dataFile('raid-snapshots.json') })
+  const automod = createAutomod()
+  const joinWindow = createJoinWindow()
   let ready = false
 
-  const client = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-      GatewayIntentBits.GuildMembers,
-    ],
-  })
+  const client = new Client(clientOptions)
 
   async function syncGuild(guild) {
     const raidMode = config.get().guilds?.[guild.id]?.raidMode
@@ -97,69 +94,28 @@ export async function main() {
     }
   }
 
+  const ctx = { configStore: config, cases, locks }
+
   client.on(Events.MessageCreate, (message) => {
-    if (!message.guild || message.author.bot || !message.content) return
-    const settings = config.get().guilds?.[message.guild.id]
-    const hit = messageViolation(message.content, settings)
-    if (!hit) return
-    ;(async () => {
-      if (message.deletable) {
-        await message.delete().catch((error) => {
-          console.error(`Filter delete failed: ${error.message}`)
-        })
-      } else {
-        console.error('Missing Manage Messages; a filtered message was left in place.')
-      }
-      await sendLog(
-        message.guild,
-        settings,
-        `filter: deleted a message from ${message.author.tag} (${message.author.id}) in <#${message.channel.id}> (${hit.type}: ${hit.detail}).`,
-      )
-    })().catch((error) => console.error(redact(error)))
+    handleAutoMod(message, { automod, cases, config, edited: false }).catch((error) => {
+      console.error(redact(error))
+    })
+  })
+
+  client.on(Events.MessageUpdate, (before, after) => {
+    handleMessageUpdate(before, after, { automod, cases, config }).catch((error) => {
+      console.error(redact(error))
+    })
   })
 
   client.on(Events.GuildMemberAdd, (member) => {
-    if (member.user.bot) return
-    const settings = config.get().guilds?.[member.guild.id]
-    const action = joinHoldAction(settings?.raidMode)
-    if (action.type === 'off') return
-    ;(async () => {
-      const me = member.guild.members.me ?? await member.guild.members.fetchMe()
-      if (action.type === 'error') {
-        console.error('Raid mode role hold is missing roleId.')
-        return
-      }
-      if (action.type === 'timeout') {
-        if (!me.permissions.has(PermissionFlagsBits.ModerateMembers)) {
-          console.error('Raid join hold needs Moderate Members.')
-          return
-        }
-        await member.timeout(action.timeoutMs, 'Raid mode join hold')
-        await sendLog(member.guild, settings, `join-hold: timed out ${member.user.tag} (${member.id}) for ${action.minutes} minute(s).`)
-        return
-      }
-      if (action.type === 'role') {
-        if (!me.permissions.has(PermissionFlagsBits.ManageRoles)) {
-          console.error('Raid join hold needs Manage Roles.')
-          return
-        }
-        const role = await member.guild.roles.fetch(action.roleId).catch(() => null)
-        if (!role) {
-          console.error(`Raid role ${action.roleId} was not found.`)
-          return
-        }
-        if (role.position >= me.roles.highest.position) {
-          console.error(`Move the bot role above ${role.id} before raid mode can assign it.`)
-          return
-        }
-        await member.roles.add(role, 'Raid mode join hold')
-        await sendLog(member.guild, settings, `join-hold: gave ${member.user.tag} (${member.id}) the role ${role.name} (${role.id}).`)
-      }
-    })().catch((error) => console.error(redact(error)))
+    onMemberJoin(member, { configStore: config, cases, joinWindow }).catch((error) => {
+      console.error(redact(error))
+    })
   })
 
   client.on(Events.InteractionCreate, (interaction) => {
-    execute(interaction, { configStore: config, warnings }).catch((error) => {
+    execute(interaction, ctx).catch((error) => {
       console.error(redact(error))
     })
   })
@@ -174,6 +130,7 @@ export async function main() {
     const clientId = process.env.CLIENT_ID?.trim()
     if (clientId) console.log(`Invite: ${inviteUrl(clientId)}`)
     syncAll().catch((error) => console.error(redact(error)))
+    reapplyLocks(readyClient, locks).catch((error) => console.error(redact(error)))
   })
 
   const shutdown = () => {
