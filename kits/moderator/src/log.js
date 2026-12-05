@@ -1,4 +1,4 @@
-import { explainDiscordError } from './access.js'
+import { explainDiscordError, roleLabel } from './access.js'
 import { cleanText } from './text.js'
 
 const COLORS = {
@@ -102,15 +102,18 @@ export async function sendModLog(guild, settings, entry) {
     await channel.send({ embeds: [buildLogEmbed(entry)] })
     return null
   } catch (error) {
-    const denied = explainDiscordError(error, context)
-    if (denied) {
+    const code = Number(error?.code ?? error?.rawError?.code)
+    if (code === 50001) {
+      const denied = explainDiscordError(error, context)
       console.error(denied)
       return denied
     }
-    console.error(`Mod log embed failed: ${error.message}`)
+    if (code !== 50013) console.error(`Mod log embed failed: ${error.message}`)
     try {
       await channel.send(buildLogText(entry))
-      return null
+      if (code !== 50013) return null
+      const where = channel.name ? `#${channel.name}` : 'that channel'
+      return `Embed Links is missing in ${where}, so the log was plain text. Give ${roleLabel(guild.members?.me)} Embed Links there.`
     } catch (textError) {
       const textDenied = explainDiscordError(textError, context)
       console.error(textDenied ?? `Mod log failed: ${textError.message}`)

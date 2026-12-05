@@ -19,7 +19,7 @@ import { setRaidEnabled } from './settings.js'
 
 const LOCK_REQUIRED = ['ViewChannel', 'SendMessages', 'ManageRoles']
 
-async function managedChannel(interaction, { text = false, slowmode = false } = {}) {
+async function managedChannel(interaction, { text = false, slowmode = false, action } = {}) {
   const channel = interaction.options.getChannel('channel') ?? interaction.channel
   if (!channel || channel.isDMBased?.() || channel.isThread?.()) {
     return { error: text ? 'Pick a server text channel.' : 'Pick a server channel.' }
@@ -32,7 +32,6 @@ async function managedChannel(interaction, { text = false, slowmode = false } = 
   }
   const bot = await botMember(interaction.guild)
   const permissions = channel.permissionsFor?.(bot)
-  const action = slowmode ? 'set slowmode' : 'lock it'
   if (!permissions?.has(PermissionFlagsBits.ManageChannels)) {
     return {
       error: channelPermissionGuidance({
@@ -123,7 +122,7 @@ async function purge(interaction, ctx) {
 }
 
 async function lock(interaction, ctx) {
-  const picked = await managedChannel(interaction, { text: true })
+  const picked = await managedChannel(interaction, { text: true, action: 'lock it' })
   if (picked.error) return picked.error
   const { channel, bot, permissions } = picked
   const blocked = lockAccessError(channel, bot, permissions, 'lock it')
@@ -153,7 +152,7 @@ async function lock(interaction, ctx) {
 }
 
 async function unlock(interaction, ctx) {
-  const picked = await managedChannel(interaction, { text: true })
+  const picked = await managedChannel(interaction, { text: true, action: 'unlock it' })
   if (picked.error) return picked.error
   const { channel, bot, permissions } = picked
   const blocked = lockAccessError(channel, bot, permissions, 'unlock it')
@@ -187,7 +186,7 @@ async function unlock(interaction, ctx) {
 
 async function slowmode(interaction, ctx) {
   const seconds = interaction.options.getInteger('seconds', true)
-  const picked = await managedChannel(interaction, { slowmode: true })
+  const picked = await managedChannel(interaction, { slowmode: true, action: 'set slowmode' })
   if (picked.error) return picked.error
   const { channel, bot } = picked
   const reason = optionalReason(interaction, `Slowmode set to ${seconds}s.`)

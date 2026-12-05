@@ -219,4 +219,31 @@ describe('channel commands', () => {
       dir.remove()
     }
   })
+
+  test('missing Manage Channels uses the command that was run', async () => {
+    const dir = tempDir()
+    try {
+      const channel = {
+        id: channelId,
+        name: 'general',
+        isDMBased: () => false,
+        isThread: () => false,
+        isTextBased: () => true,
+        permissionOverwrites: { cache: new Map() },
+        setRateLimitPerUser() {},
+        permissionsFor: () => ({ has: () => false }),
+      }
+      const ctx = {
+        cases: createCaseStore({ filePath: dir.path('cases.json') }),
+        locks: createLockStore({}),
+        configStore: { get: () => ({ guilds: {} }) },
+      }
+      const unlock = await handlers.unlock(interactionFor(channel, { commandName: 'unlock' }), ctx)
+      assert.equal(unlock, 'I need Manage Channels in #general to unlock it.')
+      const slow = await handlers.slowmode(interactionFor(channel, { commandName: 'slowmode' }), ctx)
+      assert.equal(slow, 'I need Manage Channels in #general to set slowmode.')
+    } finally {
+      dir.remove()
+    }
+  })
 })
